@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.sqlite*
+.pytest_cache/
+.ruff_cache/
+.env
+.env.*
+*.env
+*.pem
+*.key
+*.db*
+.DS_Store
+node-config.json

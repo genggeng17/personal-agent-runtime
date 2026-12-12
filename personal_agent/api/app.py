@@ -1,0 +1,393 @@
+import asyncio
+import os
+import re
+import secrets
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+from weakref import WeakValueDictionary
+
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from ..adapters.papers import Papers
+from ..adapters.tools import Devices, mailbox_ready
+from ..agents.model import Remote, Stub
+from ..runtime.engine import Runtime
+from ..runtime.service import Service
+from ..runtime.store import Conflict, atomic, encode, require
+from . import schemas as s
+
+
+class AppRuntime(Runtime):
+    def context_version(self, gid):
+        g = self.get("goal", gid) if gid else None
+        return [
+            g["version"] if g else None,
+            g["due"] if g else None,
+            [[m["id"], m["version"]] for m in self.memories(gid)],
+        ]
+
+    @atomic
+    def turn(self, key, chat, reply=None):
+        data = chat.model_dump()
+        prev = self.find("turn", key)
+        if prev:
+            require(prev["request"] == data, "对话幂等键冲突")
+            require(
+                prev.get("context_version") == self.context_version(chat.goal)
+                or prev.get("controlled"),
+                "上下文已变化",
+            )
+            return prev
+        text = chat.message
+        controlled = reply is None
+        if reply is None:
+            if match := re.fullmatch(r"每周追踪\s*(.{1,120})", text):
+                g = self.command(
+                    "chat/" + key, "create", topic=match[1], session=chat.session
+                )
+                reply = f"演示周报已受理，目标 {g['id']}，来源 demo。"
+            elif (
+                chat.goal
+                and (text.startswith("这期只看") or text.startswith("以后只看"))
+                and len(text) > 4
+            ):
+                g = self.get("goal", chat.goal)
+                field = "period_scope" if text.startswith("这期") else "scope"
+                self.command(
+                    "chat/" + key,
+                    "edit",
+                    id=g["id"],
+                    version=g["version"],
+                    **{field: text[4:]},
+                )
+                reply = (
+                    "已保存"
+                    + ("当期" if field == "period_scope" else "长期")
+                    + "要求。"
+                )
+            else:
+                return None
+        return self.put(
+            "turn",
+            dict(
+                id=key,
+                request=data,
+                context_version=self.context_version(chat.goal),
+                controlled=controlled,
+                reply=reply,
+                session=chat.session,
+                goal=chat.goal,
+                at=self.now(),
+            ),
+            "Replied",
+        )
+
+    def history(self, session, goal):
+        return [
+            t
+            for t in self.rows("turn", goal)
+            if t["session"] == session and t["goal"] == goal
+        ][:30]
+
+    def snapshot(self):
+        result = {
+            kind: self.rows(
+                kind,
+                limit=100 if kind in ("report", "task", "notice", "question") else None,
+            )
+            for kind in (
+                "goal",
+                "task",
+                "question",
+                "schedule",
+                "notice",
+                "permission",
+                "report",
+                "trigger",
+            )
+        }
+
+        for report in result["report"]:
+            report["papers"] = [
+                p
+                for p in report["papers"]
+                if p["source"] == "arxiv" or self.allowed(p["source"])
+            ]
+        return result
+
+
+def stream(data, event="message", seq=None):
+    prefix = f"id: {seq}\n" if seq is not None else ""
+    return f"{prefix}event: {event}\ndata: {encode(data)}\n\n"
+
+
+def create_app(
+    path=None, clock=None, model=None, papers=None, background=True, token=None
+):
+    locks = WeakValueDictionary()
+    capacity = asyncio.Semaphore(4)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        nonlocal r, agent
+        agent = model or (
+            Remote(os.environ["AGENT_MODEL"]) if os.getenv("AGENT_MODEL") else Stub()
+        )
+        r = AppRuntime(
+            path or os.getenv("AGENT_DB", "personal.sqlite"),
+            **({"clock": clock} if clock else {}),
+        )
+        app.state.runtime = r
+        r.tick()
+        runner = (
+            asyncio.create_task(Service(r, agent, papers or Papers()).run())
+            if background
+            else None
+        )
+        app.state.runner = runner
+        try:
+            yield
+        finally:
+            if runner:
+                runner.cancel()
+                with suppress(asyncio.CancelledError):
+                    await runner
+            r.close()
+
+    r = agent = None
+    app = FastAPI(lifespan=lifespan, title="Personal Agent")
+    devices = Devices()
+    app.websocket("/node")(devices.connect)
+    password = token if token is not None else os.getenv("AGENT_TOKEN")
+
+    @app.middleware("http")
+    async def protect(request: Request, call_next):
+        if password:
+            import base64
+
+            expected = (
+                "Basic " + base64.b64encode(("agent:" + password).encode()).decode()
+            )
+            if not secrets.compare_digest(
+                request.headers.get("Authorization", "").encode(), expected.encode()
+            ):
+                return JSONResponse(
+                    {},
+                    401,
+                    headers={"WWW-Authenticate": 'Basic realm="Personal Agent"'},
+                )
+        elif (
+            request.url.hostname not in ("127.0.0.1", "localhost", "testserver", "::1")
+            or request.client
+            and request.client.host not in ("127.0.0.1", "::1", "testclient")
+        ):
+            return JSONResponse({"detail": "请配置 AGENT_TOKEN"}, 403)
+        if request.headers.get("sec-fetch-site") in ("cross-site", "same-site"):
+            return JSONResponse({}, 403)
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.exception_handler(Conflict)
+    async def conflict(req, exc):
+        return JSONResponse({"detail": exc.args[0]}, 409)
+
+    app.mount(
+        "/web", StaticFiles(directory=Path(__file__).with_name("web")), name="web"
+    )
+
+    @app.get("/sessions")
+    async def sessions():
+        recent = {}
+        for turn in r.rows("turn", limit=500):
+            key = (turn["session"], turn["goal"])
+            recent.setdefault(
+                key,
+                dict(
+                    session=turn["session"],
+                    goal=turn["goal"],
+                    at=turn["at"],
+                    title=turn["request"]["message"][:55],
+                ),
+            )
+        return list(recent.values())[:60]
+
+    @app.get("/")
+    async def index():
+        return FileResponse(Path(__file__).with_name("index.html"))
+
+    @app.get("/state")
+    async def state():
+        return dict(
+            **r.snapshot(),
+            device=bool(devices.ws),
+            mailbox=mailbox_ready(),
+            model=getattr(agent, "label", None),
+            mode="stub" if isinstance(agent, Stub) else "model",
+            running=bool(app.state.runner and not app.state.runner.done()),
+        )
+
+    @app.get("/goals")
+    async def goals():
+        return r.rows("goal")
+
+    @app.get("/goals/{id}")
+    async def goal(id: str):
+        return r.context(r.get("goal", id))
+
+    @app.get("/tasks/{id}")
+    async def task(id: str):
+        t = r.get("task", id)
+        return dict(
+            **t, attempts=[a for a in r.rows("attempt", t["goal"]) if a["task"] == id]
+        )
+
+    @app.get("/tasks")
+    async def tasks():
+        return r.rows("task")
+
+    @app.get("/memory")
+    async def memory(goal: str | None = None, q: str = ""):
+        return r.memories(goal, q)
+
+    @app.get("/history")
+    async def history(session: str, goal: str | None = None, q: str = ""):
+        return [
+            t
+            for t in r.history(session, goal)
+            if q.casefold() in (t["request"]["message"] + t["reply"]).casefold()
+        ]
+
+    key = Header(alias="Idempotency-Key", min_length=1, max_length=120)
+
+    def register(route, operation, schema, edit=False):
+        if edit:
+
+            async def update(id: str, body: schema, k: str = key):
+                return r.command(
+                    k, operation, id=id, **body.model_dump(exclude_none=True)
+                )
+
+            app.patch(route + "/{id}", name="update_" + operation)(update)
+        else:
+
+            async def create(body: schema, k: str = key):
+                return r.command(k, operation, **body.model_dump(exclude_none=True))
+
+            app.post(route, name="add_" + operation)(create)
+
+    for route, op, schema, patch in [
+        ("/goals", "create", s.Goal, s.Edit),
+        ("/schedules", "schedule", s.Schedule, s.ScheduleEdit),
+        ("/triggers", "trigger", s.Trigger, s.Toggle),
+        ("/memory", "memory", s.Memory, s.MemoryEdit),
+        ("/clues", "clue", s.Clue, None),
+    ]:
+        register(route, op, schema)
+        if patch:
+            register(route, "edit" if op == "create" else op, patch, True)
+
+    @app.post("/goals/{id}/{action}")
+    async def control(id: str, action: str, k: str = key):
+        if action not in ("pause", "resume", "cancel", "review"):
+            raise HTTPException(404)
+        return r.command(k, action, id=id)
+
+    @app.post("/permissions/{id}/{action}")
+    async def permission(id: str, action: str, k: str = key):
+        if action not in ("grant", "revoke"):
+            raise HTTPException(404)
+        return r.command(k, action, id=id)
+
+    @app.post("/tasks/{id}/cancel")
+    async def cancel(id: str, k: str = key):
+        return r.command(k, "cancel_task", id=id)
+
+    @app.post("/questions/{id}/answer")
+    async def answer(id: str, body: s.Answer, k: str = key):
+        return r.command(k, "answer", id=id, answer=body.answer)
+
+    @app.get("/events")
+    async def events(after: int = 0, last_event_id: int | None = Header(None)):
+        async def feed():
+            cursor = last_event_id if last_event_id is not None else after
+            high = r.db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
+            if cursor <= 0 or cursor > high:
+                cursor = high
+                yield stream(r.snapshot(), "snapshot", cursor)
+            idle = 0
+            while True:
+                items = r.events(cursor)
+                for item in items:
+                    cursor = item["seq"]
+                    yield stream(item, "change", cursor)
+                if len(items) < 100:
+                    await asyncio.sleep(0.5)
+                    idle += 1
+                    if idle % 30 == 0:
+                        yield ": heartbeat\n\n"
+
+        return StreamingResponse(
+            feed(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"}
+        )
+
+    @app.post("/chat")
+    async def chat(body: s.Chat, k: str = key):
+        lock = locks.setdefault(body.session, asyncio.Lock())
+
+        async def respond():
+            async with lock:
+                try:
+                    if body.goal:
+                        g = r.get("goal", body.goal)
+                    receipt = r.turn(k, body)
+                    if receipt:
+                        yield stream(receipt["reply"])
+                        return
+                    version = r.context_version(body.goal)
+                    ctx = r.context(g) if body.goal else dict(memories=r.memories(None))
+                    ctx["history"] = [
+                        dict(user=t["request"]["message"], assistant=t["reply"])
+                        for t in reversed(r.history(body.session, body.goal)[:8])
+                        if t.get("context_version") == version
+                        and t["request"].get("tools", "none") == body.tools
+                    ]
+                    reply = ""
+                    async with capacity, asyncio.timeout(60):
+                        tools = devices.available(body.tools)
+                        if body.tools != "none":
+                            require(
+                                tools and isinstance(agent, Remote),
+                                "所选工具未连接或处于演示模式",
+                            )
+                        response = (
+                            agent.chat(ctx, body.message, tools)
+                            if tools
+                            else agent.chat(ctx, body.message)
+                        )
+                        async for part in response:
+                            require(
+                                r.context_version(body.goal) == version,
+                                "上下文已变化，请重试",
+                            )
+                            reply += part
+                            yield stream(part)
+                    r.turn(k, body, reply)
+                except Exception as exc:
+                    yield stream(
+                        str(exc) if isinstance(exc, Conflict) else "回复中断，请重试",
+                        "failure",
+                    )
+
+        return StreamingResponse(
+            respond(),
+            media_type="text/event-stream",
+            headers={"X-Accel-Buffering": "no"},
+        )
+
+    return app
+
+
+app = create_app()

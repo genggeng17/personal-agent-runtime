@@ -1,0 +1,96 @@
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+Text = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
+]
+Source = Literal["demo", "archive", "arxiv"]
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class Goal(Input):
+    topic: Text
+    session: Text = "main"
+    zone: Text = "Asia/Shanghai"
+    due: int | None = None
+    question: Text | None = None
+    sources: list[Source] = Field(
+        default_factory=lambda: ["demo"], min_length=1, max_length=3
+    )
+    budget: int = Field(default=60, ge=2, le=500)
+
+
+class Edit(Input):
+    version: int
+    topic: Text | None = None
+    scope: str | None = Field(default=None, max_length=500)
+    period_scope: str | None = Field(default=None, max_length=500)
+    blocked: bool | None = None
+
+
+class Schedule(Input):
+    at: int = Field(ge=0, lt=32503680000)
+    interval: int = Field(default=0, ge=0, le=31536000)
+    text: Text
+    goal: Text | None = None
+
+
+class ScheduleEdit(Input):
+    version: int
+    at: int | None = Field(default=None, ge=0, lt=32503680000)
+    interval: int | None = Field(default=None, ge=0, le=31536000)
+    text: Text | None = None
+    enabled: bool | None = None
+
+
+class Trigger(Input):
+    goal: Text
+    source: Source
+    keyword: Text
+    event_type: Text = "paper"
+    window: int = Field(default=300, ge=0, le=86400)
+    early: bool = True
+    expires: int | None = None
+
+
+class Toggle(Input):
+    version: int
+    enabled: bool
+
+
+class Clue(Input):
+    source: Source
+    event_type: Text = "paper"
+    paper: Annotated[str, StringConstraints(pattern=r"^[^|]{1,200}$")]
+    revision: int = Field(ge=1, default=1)
+    important: bool = False
+    title: Text
+    occurred: int
+
+
+class Answer(Input):
+    answer: Text
+
+
+class Memory(Input):
+    text: Text
+    goal: Text | None = None
+    origin: Text = "user"
+    expires: int | None = None
+
+
+class MemoryEdit(Input):
+    version: int
+    text: Text | None = None
+    enabled: bool | None = None
+
+
+class Chat(Input):
+    tools: Literal["none", "web", "device", "mail"] = "none"
+    session: Text
+    message: Text
+    goal: Text | None = None

@@ -1,0 +1,24 @@
+[Unit]
+Description=Personal Agent Runtime
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=personal-agent
+Group=personal-agent
+WorkingDirectory=/opt/personal-agent/app
+EnvironmentFile=/etc/personal-agent/runtime.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+StateDirectory=personal-agent
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/personal-agent/app/.venv/bin/uvicorn personal_agent.api.app:app --host 127.0.0.1 --port 8765 --ws-max-size 131072 --no-access-log
+Restart=on-failure
+RestartSec=5
+ProtectSystem=strict
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
