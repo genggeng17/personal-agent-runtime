@@ -834,3 +834,26 @@ dialog .actions {
 @media (max-width: 600px) {
   .tools #model { display: none; }
 }
+#permissions h4 {
+  color: var(--soft);
+  font-size: 13px;
+  margin: 26px 0 10px;
+}
+#permissions article, #localMcp article {
+  padding: 16px 0;
+}
+.mcpLink {
+  margin-top: 16px;
+  gap: 10px;
+  color: var(--accent);
+  padding: 8px 0;
+}
+#mcpCount { color: var(--soft); font-size: 13px; }
+.nodeGuide {
+  background: var(--side);
+  padding: 15px 18px;
+  border-radius: 12px;
+  margin: 18px 0;
+}
+.nodeGuide p { color: var(--soft); margin: 10px 0; }
+.nodeGuide a { color: var(--accent); }

@@ -89,8 +89,14 @@ class MemoryEdit(Input):
     enabled: bool | None = None
 
 
+class Grant(Input):
+    enabled: bool
+    version: int
+    scope: str
+
+
 class Chat(Input):
-    tools: Literal["none", "web", "device", "mail"] = "none"
+    tools: Literal["none", "web", "device", "mail", "mcp"] = "web"
     session: Text
     message: Text
     goal: Text | None = None

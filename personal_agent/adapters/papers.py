@@ -43,7 +43,30 @@ class Papers:
         self.lock = asyncio.Lock()
         self.last = 0
 
-    async def read(self, request, allowed=lambda: True):
+    async def arxiv_search(self, query: str, days: int = 90) -> str:
+        """检索最近 1 至 3650 天的 arXiv 论文。使用英文关键词，返回最新的 8 篇。"""
+        now = int(time.time())
+        try:
+            rows, _ = await self.read(
+                dict(
+                    source="arxiv",
+                    topic=query[:240],
+                    start=now - min(max(days, 1), 3650) * 86400,
+                    end=now,
+                ),
+                recent=True,
+            )
+            return (
+                "\n".join(
+                    p["title"] + " " + p["ref"] + " " + p["abstract"][:650]
+                    for p in rows
+                )
+                or "没有匹配的论文"
+            )
+        except Exception:
+            return "arXiv 查询失败"
+
+    async def read(self, request, allowed=lambda: True, *, recent=False):
         if request["start"] >= request["end"]:
             return [], True
         if request["source"] != "arxiv":
@@ -74,15 +97,17 @@ class Papers:
                         params=dict(
                             search_query=query,
                             start=offset,
-                            max_results=40,
+                            max_results=8 if recent else 40,
                             sortBy="submittedDate",
-                            sortOrder="ascending",
+                            sortOrder="descending" if recent else "ascending",
                         ),
                     )
                     res.raise_for_status()
                 page, complete = parse_feed(res.content, request, offset)
                 for p in page:
                     papers[p["ref"]] = p
+                if recent:
+                    return page, complete
                 if complete:
                     return list(papers.values()), True
         return list(papers.values()), False

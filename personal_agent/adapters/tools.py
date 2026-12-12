@@ -117,6 +117,8 @@ async def github_search(query: str) -> str:
 class Devices:
     def __init__(self):
         self.ws = None
+        self.root = self.server = ""
+        self.changed = lambda: None
         self.pending = {}
         self.tools = {}
 
@@ -139,11 +141,23 @@ class Devices:
                 self.ws
                 or not isinstance(hello, dict)
                 or not isinstance(hello.get("tools"), dict)
+                or not all(
+                    isinstance(hello.get(k, ""), str) for k in ("root", "server")
+                )
+                or (hello["tools"] and not hello.get("server"))
+                or len(hello["tools"]) > 100
+                or any(
+                    not k or len(k) > 150 or not isinstance(v, dict)
+                    for k, v in hello["tools"].items()
+                )
                 or len(json.dumps(hello)) > 48000
             ):
                 return await ws.close(code=1008)
             self.ws = ws
             self.tools = hello["tools"]
+            self.root = hello.get("root", "")
+            self.server = hello.get("server", "")
+            self.changed()
             while True:
                 msg = await ws.receive_json()
                 future = self.pending.get(msg["id"])
@@ -155,6 +169,8 @@ class Devices:
             if self.ws is ws:
                 self.ws = None
                 self.tools = {}
+                self.root = self.server = ""
+                self.changed()
                 for f in self.pending.values():
                     if not f.done():
                         f.set_result("设备已断开")
@@ -185,20 +201,3 @@ class Devices:
         if command not in COMMANDS:
             return "未知命令"
         return await self.call(command=command, path=path, query=query)
-
-    async def local_mcp(self, name: str = "", args: dict | None = None) -> str:
-        """留空获取本机允许的 MCP 工具及参数定义，指定名称及参数调用。"""
-        if not name:
-            return json.dumps(self.tools)[:12000]
-        if name not in self.tools:
-            return "未授权"
-        return await self.call(command="mcp", name=name, args=args or {})
-
-    def available(self, mode):
-        if mode == "web":
-            return [web_search, github_search]
-        if mode == "device" and self.ws:
-            return [self.local_files] + ([self.local_mcp] if self.tools else [])
-        if mode == "mail" and mailbox_ready():
-            return [search_emails, read_email]
-        return []

@@ -34,7 +34,8 @@ let data,
 const pages = {
   goals: ["Goals", "target"],
   schedules: ["固定计划", "calendar"],
-  permissions: ["来源权限", "shield"],
+  permissions: ["服务与授权", "shield"],
+  localMcp: ["本机 MCP", "tasks"],
   inbox: ["收件箱", "inbox"],
 };
 const state = {
@@ -283,7 +284,7 @@ $("talk").onsubmit = async (e) => {
   let message = $("message").value.trim();
   if (!message || controller) return;
   const access = $("access").value;
-  $("access").value = "none";
+  $("access").value = "web";
   controller = new AbortController();
   $("chat").classList.remove("blank");
   $("pending").hidden = false;
@@ -450,6 +451,47 @@ function progress(g) {
     })
     .join("");
 }
+function description(item) {
+  return {
+    web: "允许模型按需搜索公开仓库。无需登录 GitHub，不访问私有仓库。",
+    device: "读取节点指定目录中的文本、列目录和搜索文件。更换目录需重新授权。",
+    mail: "只读检索收件箱最近 30 封邮件，按编号读取正文。需先在服务器配置 IMAP。",
+    mcp: "允许模型调用此工具。访问范围由本机 MCP 服务决定。",
+  }[item.mode];
+}
+function connectionRow(item) {
+  const status = item.ready ? (item.enabled ? "已授权" : "待授权")
+    : item.mode === "mail" ? "未配置" : "未连接";
+  const action = item.enabled ? "撤销授权" : "授权";
+  return head("shield", item.label, status, item.ready && item.enabled) +
+    '<p class="sub">' + description(item) + "</p>" +
+    (item.ready || item.enabled
+      ? '<div class="actions"><button data-do="grant" data-id="' + esc(item.id) +
+        '" class="' + (item.enabled ? "" : "primary") + '">' + action + "</button></div>"
+      : "");
+}
+function renderConnections() {
+  const items = data.connections;
+  const mcp = items.filter(x => x.mode === "mcp");
+  const available = mode => items.some(x => x.mode === mode && x.ready && x.enabled);
+  $("sources").innerHTML = list([
+    ["book", "arXiv", "检索公开论文，也是新建周报的默认来源。"],
+    ["search", "网页搜索", "通过 Exa 按需查找公开网页，检索词会发送到外部服务。"],
+  ], ([glyph, label, text]) => head(glyph, label, "自动可用", true) + '<p class="sub">' + text + "</p>");
+  $("connections").innerHTML = list(items.filter(x => x.mode !== "mcp"), connectionRow);
+  $("nodeState").textContent = data.device ? "节点在线" : "节点离线";
+  $("nodeState").classList.toggle("live", data.device);
+  $("mcpCount").textContent = data.device ? mcp.filter(x => x.ready).length + " 项工具" : "节点离线";
+  $("mcpTools").innerHTML = list(mcp, connectionRow, empty("tasks",
+    data.device ? "暂无可授权工具" : "等待电脑连接",
+    data.device ? "请检查本机 MCP 的工具白名单。" : "在电脑上启动设备节点，即可查看可授权的 MCP 工具。"));
+  const picker = $("access");
+  const previous = picker.value;
+  const choices = [["web", "自动检索"], ["none", "关闭检索"],
+    ...[["device", "本机文件"], ["mcp", "本机 MCP"], ["mail", "邮箱"]].filter(([mode]) => available(mode))];
+  picker.replaceChildren(...choices.map(([value, label]) => new Option(label, value)));
+  picker.value = choices.some(([value]) => value === previous) ? previous : "none";
+}
 function render() {
   renderNav();
   linked();
@@ -525,27 +567,7 @@ function render() {
       "</div>",
     empty("calendar", "暂无固定计划", "按指定时间接收一次性或重复提醒。"),
   );
-  $("connections").textContent = "本机设备 " + (data.device ? "在线" : "离线") + " · IMAP " + (data.mailbox ? "已配置" : "未配置");
-  $("sources").innerHTML = list(
-    data.permission,
-    (p) =>
-      head(
-        "shield",
-        sources[p.id],
-        p.enabled ? "允许只读" : "已停用",
-        p.enabled,
-      ) +
-      '<p class="sub">' +
-      (p.id === "arxiv"
-        ? "联网查询公开论文，发送检索主题与时间范围。"
-        : "本地测试数据，不联网。") +
-      '</p><div class="actions">' +
-      btn(
-        "/permissions/" + p.id + (p.enabled ? "/revoke" : "/grant"),
-        p.enabled ? "停用" : "启用",
-      ) +
-      "</div>",
-  );
+  renderConnections();
   $("letters").innerHTML =
     list(
       data.question.filter((q) => q.status === "open"),
@@ -667,13 +689,14 @@ function schedule(s) {
 }
 function create() {
   let options = data.permission
-    .filter((p) => p.enabled && p.id !== "archive")
+    .filter((p) => p.enabled && (p.id === "arxiv" || (data.mode === "stub" && p.id === "demo")))
+    .sort((a, b) => a.id.localeCompare(b.id))
     .map(
       (p) =>
         '<option value="' +
         p.id +
         '">' +
-        (p.id === "demo" ? "演示数据（默认空）" : "arXiv · 联网只读") +
+        (p.id === "demo" ? "演示数据（空）" : "arXiv · 联网只读") +
         "</option>",
     )
     .join("");
@@ -706,6 +729,15 @@ async function action(target) {
   if (copy !== undefined) {
     await navigator.clipboard.writeText(rows[copy].reply);
     return toast("已复制");
+  }
+  if (op === "grant") {
+    const item = data.connections.find(x => x.id === target.dataset.id);
+    const label = item.enabled ? "撤销授权" : "授权";
+    return modal(label + " · " + item.label, "<p>" + (item.enabled
+      ? "停止后续调用。已经保存的会话不会被删除。"
+      : description(item) + " 工具结果会发送给模型，授权保留至撤销。") + "</p>",
+      () => api("/connections/" + item.id, {enabled: !item.enabled, version: item.version, scope: item.scope}, "PATCH"),
+      "确认" + label);
   }
   if (op === "create") return create();
   if (op === "schedule") return schedule();

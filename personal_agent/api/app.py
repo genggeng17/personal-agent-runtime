@@ -10,6 +10,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from ..adapters.access import Access
 from ..adapters.papers import Papers
 from ..adapters.tools import Devices, mailbox_ready
 from ..agents.model import Remote, Stub
@@ -29,7 +30,11 @@ class AppRuntime(Runtime):
         ]
 
     @atomic
-    def turn(self, key, chat, reply=None):
+    def device_changed(self):
+        self.emit("DeviceChanged", "node")
+
+    @atomic
+    def turn(self, key, chat, reply=None, grants=None):
         data = chat.model_dump()
         prev = self.find("turn", key)
         if prev:
@@ -45,9 +50,13 @@ class AppRuntime(Runtime):
         if reply is None:
             if match := re.fullmatch(r"每周追踪\s*(.{1,120})", text):
                 g = self.command(
-                    "chat/" + key, "create", topic=match[1], session=chat.session
+                    "chat/" + key,
+                    "create",
+                    topic=match[1],
+                    session=chat.session,
+                    sources=[self.default_source],
                 )
-                reply = f"演示周报已受理，目标 {g['id']}，来源 demo。"
+                reply = f"周报已受理，目标 {g['id']}，来源 {self.default_source}。"
             elif (
                 chat.goal
                 and (text.startswith("这期只看") or text.startswith("以后只看"))
@@ -76,6 +85,7 @@ class AppRuntime(Runtime):
                 request=data,
                 context_version=self.context_version(chat.goal),
                 controlled=controlled,
+                grants=grants,
                 reply=reply,
                 session=chat.session,
                 goal=chat.goal,
@@ -140,9 +150,15 @@ def create_app(
             **({"clock": clock} if clock else {}),
         )
         app.state.runtime = r
+        r.default_source = "arxiv" if isinstance(agent, Remote) else "demo"
+        adapter = papers or Papers()
+        app.state.access = Access(r, devices, adapter)
+        devices.changed = r.device_changed
+        if not r.allowed("arxiv"):
+            r.command("builtin/" + secrets.token_hex(16), "grant", id="arxiv")
         r.tick()
         runner = (
-            asyncio.create_task(Service(r, agent, papers or Papers()).run())
+            asyncio.create_task(Service(r, agent, adapter).run())
             if background
             else None
         )
@@ -222,6 +238,7 @@ def create_app(
     async def state():
         return dict(
             **r.snapshot(),
+            connections=list(app.state.access.catalog().values()),
             device=bool(devices.ws),
             mailbox=mailbox_ready(),
             model=getattr(agent, "label", None),
@@ -274,7 +291,10 @@ def create_app(
         else:
 
             async def create(body: schema, k: str = key):
-                return r.command(k, operation, **body.model_dump(exclude_none=True))
+                fields = body.model_dump(exclude_none=True)
+                if operation == "create" and "sources" not in body.model_fields_set:
+                    fields["sources"] = [r.default_source]
+                return r.command(k, operation, **fields)
 
             app.post(route, name="add_" + operation)(create)
 
@@ -295,8 +315,14 @@ def create_app(
             raise HTTPException(404)
         return r.command(k, action, id=id)
 
+    @app.patch("/connections/{id}")
+    async def connection(id: str, body: s.Grant, k: str = key):
+        return app.state.access.update(id, **body.model_dump(exclude_none=True))
+
     @app.post("/permissions/{id}/{action}")
     async def permission(id: str, action: str, k: str = key):
+        if id == "arxiv":
+            raise HTTPException(409, "arXiv 是内置来源")
         if action not in ("grant", "revoke"):
             raise HTTPException(404)
         return r.command(k, action, id=id)
@@ -347,17 +373,38 @@ def create_app(
                         yield stream(receipt["reply"])
                         return
                     version = r.context_version(body.goal)
+
+                    def grants():
+                        return (
+                            sorted(
+                                (x["id"], x["version"])
+                                for x in app.state.access.catalog().values()
+                                if x["mode"] == body.tools
+                                and x["ready"]
+                                and x["enabled"]
+                            )
+                            if body.tools not in ("web", "none")
+                            else []
+                        )
+
+                    scope = encode(grants())
                     ctx = r.context(g) if body.goal else dict(memories=r.memories(None))
                     ctx["history"] = [
                         dict(user=t["request"]["message"], assistant=t["reply"])
                         for t in reversed(r.history(body.session, body.goal)[:8])
                         if t.get("context_version") == version
                         and t["request"].get("tools", "none") == body.tools
+                        and (body.tools in ("web", "none") or t.get("grants") == scope)
                     ]
                     reply = ""
                     async with capacity, asyncio.timeout(60):
-                        tools = devices.available(body.tools)
-                        if body.tools != "none":
+                        require(encode(grants()) == scope, "授权已变化，请重试")
+                        tools = (
+                            app.state.access.available(body.tools)
+                            if isinstance(agent, Remote)
+                            else []
+                        )
+                        if body.tools not in ("none", "web"):
                             require(
                                 tools and isinstance(agent, Remote),
                                 "所选工具未连接或处于演示模式",
@@ -369,12 +416,13 @@ def create_app(
                         )
                         async for part in response:
                             require(
-                                r.context_version(body.goal) == version,
+                                r.context_version(body.goal) == version
+                                and encode(grants()) == scope,
                                 "上下文已变化，请重试",
                             )
                             reply += part
                             yield stream(part)
-                    r.turn(k, body, reply)
+                    r.turn(k, body, reply, scope)
                 except Exception as exc:
                     yield stream(
                         str(exc) if isinstance(exc, Conflict) else "回复中断，请重试",

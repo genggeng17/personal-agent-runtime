@@ -93,7 +93,8 @@
         ></button>
         <div popover id="options">
           <button data-page="schedules" data-icon="calendar">固定计划</button>
-          <button data-page="permissions" data-icon="shield">来源权限</button>
+          <button data-page="permissions" data-icon="shield">服务与授权</button>
+          <button data-page="localMcp" data-icon="tasks">本机 MCP</button>
         </div>
       </header>
       <section id="chat" class="blank">
@@ -132,11 +133,9 @@
                 ><span id="linked">关联目标</span><span data-icon="down"></span
                 ><select id="related" aria-label="关联目标"></select
               ></label>
-              <select id="access" aria-label="本轮工具" title="仅本轮使用，结果将发送给模型">
-                <option value="none">不调用工具</option>
-                <option value="web">网页与 GitHub</option>
-                <option value="device">本机文件 / MCP</option>
-                <option value="mail">邮箱</option>
+              <select id="access" aria-label="本轮工具" title="默认按需检索公开资料。私人来源仅用于本轮。">
+                <option value="web">自动检索</option>
+                <option value="none">不联网</option>
               </select>
               <div class="grow"></div>
               <span id="model"></span>
@@ -192,11 +191,27 @@
       </section>
       <section id="permissions" hidden>
         <div class="wrap">
-          <h2>来源权限</h2>
-          <p class="sub">
-            公开论文无需登录。停用后停止新检索，已交付的公开论文仍可查看。</p><p class="sub" id="connections">
-          </p>
+          <h2>服务与授权</h2>
+          <p class="sub">公开资料按需检索。授权后，私人来源仍需在输入框中单独选择。</p>
+          <h4>内置服务</h4>
           <div id="sources"></div>
+          <h4>可授权服务</h4>
+          <div id="connections"></div>
+          <button class="mcpLink" data-page="localMcp">本机 MCP <span id="mcpCount"></span> →</button>
+        </div>
+      </section>
+      <section id="localMcp" hidden>
+        <div class="wrap">
+          <div class="heading"><h2>本机 MCP</h2><span class="badge" id="nodeState"></span></div>
+          <p class="sub">只列出设备节点允许的工具。逐项授权后，在输入框选择「本机 MCP」即可使用。</p>
+          <div id="mcpTools"></div>
+          <details class="nodeGuide">
+            <summary>如何接入本机服务</summary>
+            <p>在电脑上配置 NODE_TOKEN，并用 --mcp 指定受信任的 stdio 服务和工具白名单。节点连接后，这里会自动更新。</p>
+            <p>共享目录单独授权。MCP 的访问范围由本机服务决定，请只开放已检查的只读工具。</p>
+            <a href="https://github.com/genggeng17/personal-agent-runtime/blob/main/docs/设备与部署.md" target="_blank" rel="noreferrer">查看配置示例 ↗</a>
+          </details>
+          <button class="mcpLink" data-page="permissions">← 服务与授权</button>
         </div>
       </section>
       <section id="inbox" hidden>

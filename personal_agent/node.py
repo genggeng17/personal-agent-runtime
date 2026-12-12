@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import stat
@@ -101,11 +102,17 @@ async def serve(url, root, config):
     token = os.environ["NODE_TOKEN"]
     async with AsyncExitStack() as stack:
         tools = {}
+        root_id = hashlib.sha256(
+            f"{root}:{root.stat().st_dev}:{root.stat().st_ino}".encode()
+        ).hexdigest()
+        server = ""
         if config:
             from mcp import ClientSession, StdioServerParameters
             from mcp.client.stdio import stdio_client
 
-            cfg = json.loads(config.read_text())
+            raw_config = config.read_bytes()
+            cfg = json.loads(raw_config)
+            server = hashlib.sha256(raw_config).hexdigest()
             streams = await stack.enter_async_context(
                 stdio_client(
                     StdioServerParameters(command=cfg["command"], args=cfg["args"])
@@ -123,7 +130,9 @@ async def serve(url, root, config):
             proxy=None,
         ):
             try:
-                await ws.send(json.dumps({"tools": tools}))
+                await ws.send(
+                    json.dumps({"tools": tools, "root": root_id, "server": server})
+                )
                 async for raw in ws:
                     req = json.loads(raw)
                     try:
