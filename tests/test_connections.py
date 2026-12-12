@@ -101,6 +101,7 @@ def test_missing_access(monkeypatch):
         assert [t.__name__ for t in access.available("web")] == [
             "web_search",
             "arxiv_search",
+            "github_search",
         ]
 
 
@@ -112,71 +113,136 @@ def change(c, item, enable=True):
     )
 
 
-def test_github_persistent_and_revocable(tmp_path):
-    path = tmp_path / "access.sqlite"
-    app = create_app(path, background=False)
+def test_builtins_persist_and_control_weekly_search(tmp_path):
+    app = create_app(tmp_path / "access.sqlite", background=False)
     with TestClient(app) as c:
+        access = app.state.access
         state = c.get("/state").json()
-        github = next(i for i in state["connections"] if i["id"] == "github")
-        assert not github["enabled"]
-        assert change(c, github).status_code == 200
-        assert change(c, github).status_code == 409
+        assert [
+            i["id"] for i in state["connections"] if i["builtin"] and i["enabled"]
+        ] == ["arxiv", "web", "github"]
+        search = access.available("web")[-1]
+        github = access.catalog()["github"]
+        assert change(c, github, False).status_code == 200
+        assert change(c, github, False).status_code == 409
+        assert "授权已变化" in asyncio.run(search("test"))
+        assert len(access.available("web")) == 2
+        for key in ("web", "arxiv"):
+            assert change(c, access.catalog()[key], False).status_code == 200
+        assert not access.available("web")
+        assert not app.state.runtime.allowed("arxiv")
         assert (
             c.post(
-                "/permissions/arxiv/revoke", headers={"Idempotency-Key": "one"}
+                "/goals",
+                json={"topic": "test", "sources": ["arxiv"]},
+                headers={"Idempotency-Key": "new1"},
             ).status_code
             == 409
         )
     with TestClient(app) as c:
         access = app.state.access
-        search = access.available("web")[-1]
-        assert search.__name__ == "github_search"
-        assert change(c, access.catalog()["github"], False).status_code == 200
-        assert "授权已变化" in asyncio.run(search("test"))
-        assert len(access.available("web")) == 2
+        assert not access.available("web")
+        assert not app.state.runtime.allowed("arxiv")
+        assert change(c, access.catalog()["arxiv"]).status_code == 200
+        assert [t.__name__ for t in access.available("web")] == ["arxiv_search"]
+        assert (
+            c.post(
+                "/goals",
+                json={"topic": "test", "sources": ["arxiv"]},
+                headers={"Idempotency-Key": "new2"},
+            ).status_code
+            == 200
+        )
 
 
-def test_mcp_isolation(monkeypatch):
+def test_personal_github_requires_grant(monkeypatch):
+    monkeypatch.setenv("AGENT_GITHUB_TOKEN", "test-only")
+    app = create_app(":memory:", background=False)
+    with TestClient(app) as c:
+        a = app.state.access
+        assert not a.available("personal_github")
+        assert "test-only" not in c.get("/state").text
+        assert change(c, a.catalog()["personal_github"]).status_code == 200
+        assert [t.__name__ for t in a.available("personal_github")] == [
+            "personal_repos"
+        ]
+        monkeypatch.setenv("AGENT_GITHUB_TOKEN", "changed")
+        assert not a.available("personal_github")
+
+
+def test_static_catalog_and_device_scope(monkeypatch):
     token = "z" * 40
     monkeypatch.setenv("NODE_TOKEN", token)
     app = create_app(":memory:", background=False)
     with TestClient(app) as c:
         access = app.state.access
-        with c.websocket_connect(
-            "/node", headers={"Authorization": "Bearer " + token}
-        ) as ws:
+        before = list(access.catalog())
+        assert {"zotero", "obsidian", "mail", "personal_github", "files"} <= set(before)
+        assert change(c, access.catalog()["obsidian"]).status_code == 409
+        headers = {"Authorization": "Bearer " + token}
+        with c.websocket_connect("/node", headers=headers) as ws:
             ws.send_json(
                 dict(
                     root="first",
                     server="notes",
-                    tools={"search_notes": {}, "list_notes": {}},
+                    service="obsidian",
+                    tools={"search_notes": {}, "unknown": {}},
                 )
             )
-            items = c.get("/state").json()["connections"]
-            assert not access.available("mcp")
-            assert (
-                change(
-                    c, next(i for i in items if i["label"] == "search_notes")
-                ).status_code
-                == 200
-            )
+            state = c.get("/state").json()
+            assert [x["id"] for x in state["connections"]] == before
+            assert "unknown" not in str(state["connections"])
+            assert not access.available("obsidian")
+            assert change(c, access.catalog()["obsidian"]).status_code == 200
             assert not access.available("device")
-            mcp = access.available("mcp")[0]
-            assert "list_notes" not in asyncio.run(mcp())
-            assert asyncio.run(mcp("list_notes")) == "未授权"
+            mcp = access.available("obsidian")[0]
+            assert "search_notes" in asyncio.run(mcp())
+            assert asyncio.run(mcp("unknown")) == "未授权"
             assert change(c, access.catalog()["files"]).status_code == 200
             assert [t.__name__ for t in access.available("device")] == ["local_files"]
-        assert not access.available("mcp")
-        with c.websocket_connect(
-            "/node", headers={"Authorization": "Bearer " + token}
-        ) as ws:
+        assert not access.available("obsidian")
+        with c.websocket_connect("/node", headers=headers) as ws:
             ws.send_json(
                 dict(
                     root="second",
                     server="notes",
+                    service="obsidian",
                     tools={"search_notes": {"type": "object"}},
                 )
             )
             assert c.get("/state").json()["device"]
             assert not access.available("device")
-            assert not access.available("mcp")
+            assert not access.available("obsidian")
+        assert change(c, access.catalog()["obsidian"], False).status_code == 200
+        with c.websocket_connect("/node", headers=headers) as ws:
+            ws.send_json(
+                dict(
+                    root="first",
+                    server="notes",
+                    service="unlisted",
+                    tools={"search_notes": {}},
+                )
+            )
+            assert c.get("/state").json()["device"]
+            assert not access.catalog()["obsidian"]["ready"]
+            assert list(access.catalog()) == before
+
+
+def test_disable_arxiv_blocks_weekly_work():
+    app = create_app(":memory:", background=False)
+    with TestClient(app):
+        access = app.state.access
+        runtime = app.state.runtime
+        goal = runtime.command("weekly", "create", topic="MoE", sources=["arxiv"])
+
+        def toggle(enabled):
+            item = access.catalog()["arxiv"]
+            access.update("arxiv", enabled, item["version"], item["scope"])
+
+        toggle(False)
+        assert runtime.review() is None
+        assert runtime.claim() is None
+        toggle(True)
+        batch, ctx = runtime.review()
+        assert ctx["goal"]["id"] == goal["id"]
+        assert ctx["sources"] == ["arxiv"]

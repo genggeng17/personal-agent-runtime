@@ -114,10 +114,27 @@ async def github_search(query: str) -> str:
         return "GitHub 检索不可用"
 
 
+async def personal_repos() -> str:
+    """列出当前 GitHub 账号可见、最近更新的 30 个仓库的名称、链接和可见性。"""
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.get(
+                "https://api.github.com/user/repos",
+                headers={"Authorization": "Bearer " + os.environ["AGENT_GITHUB_TOKEN"]},
+                params={"sort": "updated", "per_page": 30},
+            )
+            response.raise_for_status()
+            return json.dumps(
+                [(x["full_name"], x["html_url"], x["private"]) for x in response.json()]
+            )[:8000]
+    except Exception:
+        return "GitHub 账号读取失败，请检查令牌与仓库权限"
+
+
 class Devices:
     def __init__(self):
         self.ws = None
-        self.root = self.server = ""
+        self.root = self.server = self.service = ""
         self.changed = lambda: None
         self.pending = {}
         self.tools = {}
@@ -142,7 +159,8 @@ class Devices:
                 or not isinstance(hello, dict)
                 or not isinstance(hello.get("tools"), dict)
                 or not all(
-                    isinstance(hello.get(k, ""), str) for k in ("root", "server")
+                    isinstance(hello.get(k, ""), str)
+                    for k in ("root", "server", "service")
                 )
                 or (hello["tools"] and not hello.get("server"))
                 or len(hello["tools"]) > 100
@@ -157,6 +175,7 @@ class Devices:
             self.tools = hello["tools"]
             self.root = hello.get("root", "")
             self.server = hello.get("server", "")
+            self.service = hello.get("service", "")
             self.changed()
             while True:
                 msg = await ws.receive_json()
@@ -169,7 +188,7 @@ class Devices:
             if self.ws is ws:
                 self.ws = None
                 self.tools = {}
-                self.root = self.server = ""
+                self.root = self.server = self.service = ""
                 self.changed()
                 for f in self.pending.values():
                     if not f.done():

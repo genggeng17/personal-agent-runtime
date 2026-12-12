@@ -14,6 +14,8 @@ from urllib.parse import urlsplit
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
+from .catalog import MCP_SERVICES
+
 COMMANDS = ("list_files", "read_file", "search_files", "search_file_content")
 
 
@@ -105,13 +107,18 @@ async def serve(url, root, config):
         root_id = hashlib.sha256(
             f"{root}:{root.stat().st_dev}:{root.stat().st_ino}".encode()
         ).hexdigest()
-        server = ""
+        server = service = ""
         if config:
             from mcp import ClientSession, StdioServerParameters
             from mcp.client.stdio import stdio_client
 
             raw_config = config.read_bytes()
             cfg = json.loads(raw_config)
+            service = cfg.get("service", "")
+            if service not in MCP_SERVICES or not set(cfg["allow"]).issubset(
+                MCP_SERVICES[service][1]
+            ):
+                raise ValueError("请配置支持的服务及只读工具，参见设置页")
             server = hashlib.sha256(raw_config).hexdigest()
             streams = await stack.enter_async_context(
                 stdio_client(
@@ -131,7 +138,14 @@ async def serve(url, root, config):
         ):
             try:
                 await ws.send(
-                    json.dumps({"tools": tools, "root": root_id, "server": server})
+                    json.dumps(
+                        {
+                            "tools": tools,
+                            "root": root_id,
+                            "server": server,
+                            "service": service,
+                        }
+                    )
                 )
                 async for raw in ws:
                     req = json.loads(raw)

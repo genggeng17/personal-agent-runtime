@@ -49,6 +49,7 @@ class AppRuntime(Runtime):
         controlled = reply is None
         if reply is None:
             if match := re.fullmatch(r"每周追踪\s*(.{1,120})", text):
+                require(self.allowed(self.default_source), "请先在设置中启用论文来源")
                 g = self.command(
                     "chat/" + key,
                     "create",
@@ -154,8 +155,6 @@ def create_app(
         adapter = papers or Papers()
         app.state.access = Access(r, devices, adapter)
         devices.changed = r.device_changed
-        if not r.allowed("arxiv"):
-            r.command("builtin/" + secrets.token_hex(16), "grant", id="arxiv")
         r.tick()
         runner = (
             asyncio.create_task(Service(r, agent, adapter).run())
@@ -322,7 +321,7 @@ def create_app(
     @app.post("/permissions/{id}/{action}")
     async def permission(id: str, action: str, k: str = key):
         if id == "arxiv":
-            raise HTTPException(409, "arXiv 是内置来源")
+            raise HTTPException(409, "请在设置页管理 arXiv")
         if action not in ("grant", "revoke"):
             raise HTTPException(404)
         return r.command(k, action, id=id)

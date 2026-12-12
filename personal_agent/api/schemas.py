@@ -96,7 +96,9 @@ class Grant(Input):
 
 
 class Chat(Input):
-    tools: Literal["none", "web", "device", "mail", "mcp"] = "web"
+    tools: Literal[
+        "none", "web", "device", "mail", "zotero", "obsidian", "personal_github"
+    ] = "web"
     session: Text
     message: Text
     goal: Text | None = None

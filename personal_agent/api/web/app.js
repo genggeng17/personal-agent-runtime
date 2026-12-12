@@ -34,8 +34,7 @@ let data,
 const pages = {
   goals: ["Goals", "target"],
   schedules: ["固定计划", "calendar"],
-  permissions: ["服务与授权", "shield"],
-  localMcp: ["本机 MCP", "tasks"],
+  settings: ["设置", "settings"],
   inbox: ["收件箱", "inbox"],
 };
 const state = {
@@ -284,7 +283,7 @@ $("talk").onsubmit = async (e) => {
   let message = $("message").value.trim();
   if (!message || controller) return;
   const access = $("access").value;
-  $("access").value = "web";
+  $("access").selectedIndex = 0;
   controller = new AbortController();
   $("chat").classList.remove("blank");
   $("pending").hidden = false;
@@ -451,46 +450,45 @@ function progress(g) {
     })
     .join("");
 }
-function description(item) {
-  return {
-    web: "允许模型按需搜索公开仓库。无需登录 GitHub，不访问私有仓库。",
-    device: "读取节点指定目录中的文本、列目录和搜索文件。更换目录需重新授权。",
-    mail: "只读检索收件箱最近 30 封邮件，按编号读取正文。需先在服务器配置 IMAP。",
-    mcp: "允许模型调用此工具。访问范围由本机 MCP 服务决定。",
-  }[item.mode];
-}
+const services = {
+  arxiv: ["book", "检索公开论文。关闭后周报也将停止查询 arXiv。"],
+  web: ["search", "使用 Exa 搜索网页，查询词会发送给搜索服务。"],
+  github: ["tasks", "搜索公开仓库，不使用个人账号。"],
+  personal_github: ["shield", "列出账号可见的最近 30 个仓库，包括私有仓库的名称和链接。", "在服务器配置只读 AGENT_GITHUB_TOKEN，重启服务后返回此处授权。"],
+  mail: ["inbox", "检索最近 30 封邮件，按编号读取正文。", "在服务器配置 IMAP_HOST、IMAP_USER 和 IMAP_PASSWORD，重启服务后授权。"],
+  files: ["panel", "在指定目录内列出、搜索和读取文本文件。", "在个人电脑上配置 NODE_TOKEN，选择专用共享目录并启动节点。"],
+  zotero: ["book", "搜索文献并读取条目信息。", "将本机 MCP 配置的 service 设为 zotero，开放 zotero_search_items 或 zotero_get_item_metadata，启动节点后授权。"],
+  obsidian: ["compose", "搜索笔记并读取内容。", "将本机 MCP 配置的 service 设为 obsidian，开放 search_notes 或 read_note，启动节点后授权。"],
+};
 function connectionRow(item) {
-  const status = item.ready ? (item.enabled ? "已授权" : "待授权")
-    : item.mode === "mail" ? "未配置" : "未连接";
-  const action = item.enabled ? "撤销授权" : "授权";
-  return head("shield", item.label, status, item.ready && item.enabled) +
-    '<p class="sub">' + description(item) + "</p>" +
-    (item.ready || item.enabled
-      ? '<div class="actions"><button data-do="grant" data-id="' + esc(item.id) +
-        '" class="' + (item.enabled ? "" : "primary") + '">' + action + "</button></div>"
-      : "");
+  const [glyph, text] = services[item.id];
+  const status = item.enabled ? (item.ready ? "已授权" : "已授权 · 离线")
+    : item.ready ? "待授权" : ["mail", "personal_github"].includes(item.id) ? "未配置" : "未连接";
+  const button = item.builtin
+    ? `<button type="button" class="switch" role="switch" aria-label="${esc(item.label)}" aria-checked="${item.enabled}" data-do="toggleService" data-id="${item.id}"></button>`
+    : `<button type="button" class="serviceAction" data-do="grant" data-id="${item.id}">${item.enabled ? "撤销授权" : item.ready ? "授权" : "如何连接"}</button>`;
+  return `<div class="serviceIcon">${icon(glyph)}</div><div class="serviceText">
+    <strong>${esc(item.label)}</strong>${item.builtin ? "" : `<small>${status}</small>`}
+    <p class="sub">${text}</p></div>${button}`;
 }
 function renderConnections() {
   const items = data.connections;
-  const mcp = items.filter(x => x.mode === "mcp");
-  const available = mode => items.some(x => x.mode === mode && x.ready && x.enabled);
-  $("sources").innerHTML = list([
-    ["book", "arXiv", "检索公开论文，也是新建周报的默认来源。"],
-    ["search", "网页搜索", "通过 Exa 按需查找公开网页，检索词会发送到外部服务。"],
-  ], ([glyph, label, text]) => head(glyph, label, "自动可用", true) + '<p class="sub">' + text + "</p>");
-  $("connections").innerHTML = list(items.filter(x => x.mode !== "mcp"), connectionRow);
-  $("nodeState").textContent = data.device ? "节点在线" : "节点离线";
+  const personal = items.filter(x => !x.builtin);
+  $("sources").innerHTML = list(items.filter(x => x.builtin), connectionRow);
+  $("connections").innerHTML = list(personal, connectionRow);
+  $("nodeState").textContent = data.device ? "设备在线" : "设备离线";
   $("nodeState").classList.toggle("live", data.device);
-  $("mcpCount").textContent = data.device ? mcp.filter(x => x.ready).length + " 项工具" : "节点离线";
-  $("mcpTools").innerHTML = list(mcp, connectionRow, empty("tasks",
-    data.device ? "暂无可授权工具" : "等待电脑连接",
-    data.device ? "请检查本机 MCP 的工具白名单。" : "在电脑上启动设备节点，即可查看可授权的 MCP 工具。"));
   const picker = $("access");
   const previous = picker.value;
-  const choices = [["web", "自动检索"], ["none", "关闭检索"],
-    ...[["device", "本机文件"], ["mcp", "本机 MCP"], ["mail", "邮箱"]].filter(([mode]) => available(mode))];
+  const choices = [
+    ...(items.some(x => x.builtin && x.enabled) ? [["web", "自动检索"]] : []),
+    ["none", "关闭检索"],
+    ...personal.filter(x => x.enabled && x.ready).map(x => [x.mode, x.label]),
+  ];
+  const hadPublic = !!picker.querySelector('option[value="web"]');
   picker.replaceChildren(...choices.map(([value, label]) => new Option(label, value)));
-  picker.value = choices.some(([value]) => value === previous) ? previous : "none";
+  picker.value = !hadPublic && previous === "none" ? choices[0][0]
+    : choices.some(([value]) => value === previous) ? previous : "none";
 }
 function render() {
   renderNav();
@@ -700,7 +698,7 @@ function create() {
         "</option>",
     )
     .join("");
-  if (!options) return toast("请先在来源权限中启用数据源");
+  if (!options) return toast("请先在设置中启用 arXiv");
   modal(
     "新建周报",
     field("研究主题", "topic") +
@@ -730,14 +728,30 @@ async function action(target) {
     await navigator.clipboard.writeText(rows[copy].reply);
     return toast("已复制");
   }
-  if (op === "grant") {
+  if (op === "toggleService" || op === "grant") {
     const item = data.connections.find(x => x.id === target.dataset.id);
+    const save = () => api("/connections/" + item.id, {
+      enabled: !item.enabled, version: item.version, scope: item.scope,
+    }, "PATCH");
+    if (item.builtin) {
+      target.disabled = true;
+      try {
+        await save();
+      } finally {
+        await refresh();
+        document.querySelector(`#sources [data-id="${item.id}"]`)?.focus({preventScroll:true});
+      }
+      return;
+    }
+    if (!item.enabled && !item.ready) {
+      return modal("连接 " + item.label, "<p>" + services[item.id][2] + "</p>");
+    }
     const label = item.enabled ? "撤销授权" : "授权";
-    return modal(label + " · " + item.label, "<p>" + (item.enabled
-      ? "停止后续调用。已经保存的会话不会被删除。"
-      : description(item) + " 工具结果会发送给模型，授权保留至撤销。") + "</p>",
-      () => api("/connections/" + item.id, {enabled: !item.enabled, version: item.version, scope: item.scope}, "PATCH"),
-      "确认" + label);
+    const tools = item.tools.length ? "<p>允许调用 " + esc(item.tools.join("、")) + "</p>" : "";
+    return modal(label + " · " + item.label, item.enabled
+      ? "<p>停止后续调用。已保存的会话不会被删除。</p>"
+      : "<p>" + services[item.id][1] + " 结果会发送给模型，授权保留至撤销。</p>" + tools,
+      save, "确认" + label);
   }
   if (op === "create") return create();
   if (op === "schedule") return schedule();

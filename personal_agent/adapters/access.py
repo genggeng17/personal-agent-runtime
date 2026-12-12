@@ -5,8 +5,16 @@ import json
 import os
 from functools import wraps
 
+from ..catalog import MCP_SERVICES
 from ..runtime.store import atomic, require
-from .tools import github_search, mailbox_ready, read_email, search_emails, web_search
+from .tools import (
+    github_search,
+    mailbox_ready,
+    personal_repos,
+    read_email,
+    search_emails,
+    web_search,
+)
 
 
 def fingerprint(*values):
@@ -27,23 +35,40 @@ class Access:
         d = self.devices
         entries = {}
 
-        def add(key, label, mode, ready, scope):
-            previous = self.runtime.find("access", key)
+        def add(key, label, mode, ready, scope, tools=()):
+            builtin = mode == "web"
+            previous = self.runtime.find(
+                "permission" if key == "arxiv" else "access", key
+            )
+            enabled = previous["enabled"] if previous else builtin
+            if not builtin and previous:
+                if ready and previous["scope"] != scope:
+                    enabled = False
+                if not ready:
+                    scope = previous["scope"]
             entries[key] = dict(
                 id=key,
                 label=label,
                 mode=mode,
                 ready=ready,
-                enabled=bool(
-                    previous
-                    and previous["enabled"]
-                    and (not ready or previous["scope"] == scope)
-                ),
+                builtin=builtin,
+                enabled=enabled,
                 version=previous["version"] if previous else 0,
-                scope=scope if ready or not previous else previous["scope"],
+                scope=scope,
+                tools=list(tools),
             )
 
-        add("github", "GitHub", "web", True, "public")
+        add("arxiv", "arXiv", "web", True, "public")
+        add("web", "网页搜索", "web", True, "public")
+        add("github", "GitHub 公开搜索", "web", True, "public")
+        token = os.getenv("AGENT_GITHUB_TOKEN")
+        add(
+            "personal_github",
+            "GitHub 个人账号",
+            "personal_github",
+            bool(token),
+            fingerprint(token),
+        )
         add(
             "mail",
             "IMAP 邮箱",
@@ -52,12 +77,16 @@ class Access:
             fingerprint(os.getenv("IMAP_HOST"), os.getenv("IMAP_USER")),
         )
         add("files", "共享目录", "device", bool(d.ws and d.root), d.root)
-        for name, schema in d.tools.items():
-            key = fingerprint(d.server, name, schema)
-            add(key, name, "mcp", True, key)
-        for item in self.runtime.rows("access"):
-            if item["mode"] == "mcp" and item["enabled"] and item["id"] not in entries:
-                entries[item["id"]] = dict(item, ready=False)
+        for key, (label, names) in MCP_SERVICES.items():
+            tools = {n: d.tools[n] for n in names if d.service == key and n in d.tools}
+            add(
+                key,
+                label,
+                key,
+                bool(d.ws and tools),
+                fingerprint(key, d.server, tools),
+                tools,
+            )
         return entries
 
     @atomic
@@ -68,6 +97,9 @@ class Access:
             "服务已变更，请刷新",
         )
         require(not enabled or item["ready"], "服务尚未连接")
+        if key == "arxiv":
+            self.runtime.apply("grant" if enabled else "revoke", id=key)
+            return self.catalog()[key]
         item.update(enabled=enabled, version=version + 1)
         return self.runtime.put("access", item, "AccessChanged")
 
@@ -95,17 +127,20 @@ class Access:
             return checked
 
         if mode == "web":
-            return [web_search, self.papers.arxiv_search] + (
-                [guard(github_search)] if "github" in grants else []
-            )
+            providers = {
+                "web": web_search,
+                "arxiv": self.papers.arxiv_search,
+                "github": github_search,
+            }
+            return [guard(fn) for key, fn in providers.items() if key in grants]
+        if mode == "personal_github" and mode in grants:
+            return [guard(personal_repos)]
         if mode == "mail" and "mail" in grants:
             return [guard(search_emails), guard(read_email)]
         if mode == "device" and "files" in grants:
             return [guard(self.devices.local_files)]
-        if mode == "mcp" and grants:
-            allowed = {
-                v["label"]: self.devices.tools[v["label"]] for v in grants.values()
-            }
+        if mode in MCP_SERVICES and mode in grants:
+            allowed = {name: self.devices.tools[name] for name in grants[mode]["tools"]}
 
             async def local_mcp(name: str = "", args: dict | None = None) -> str:
                 """留空列出已授权本机 MCP 工具，传入名称和参数调用一项。"""
