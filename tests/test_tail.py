@@ -95,10 +95,11 @@ def test_cutoff_waits_for_failed_older_read(tmp_path):
     g = r.command("g", "create", topic="MoE", sources=["arxiv"], due=1095)
     r.decide(r.review()[0], dict(search=True, delay=300))
     t = r.claim()
-    now[0] = 1035
-    r.tick()
-    r.decide(r.review()[0], dict(search=False, delay=300))
     for i in range(3):
+        if i == 2:
+            now[0] = 1035
+            r.tick()
+            r.decide(r.review()[0], dict(search=False, delay=300))
         r.finish(t, "arxiv: ReadTimeout")
         if i < 2:
             now[0] = r.get("task", t["id"])["ready"]
@@ -152,3 +153,49 @@ def test_no_retry_during_cooldown_beyond_deadline(tail):
     r.tick()
     assert r.rows("report")[0]["gaps"] == {"arxiv": [1000, 1034]}
     r.close()
+
+
+def test_retry_absorbs_tail_without_replaying_window(tmp_path):
+    now = [1000]
+    r = Runtime(tmp_path / "retry.sqlite", lambda: now[0])
+    g = r.command("g", "create", topic="MoE", sources=["arxiv"], due=1095)
+    r.decide(r.review()[0], dict(search=True, delay=300))
+    t = r.claim()
+    now[0] = 1033
+    r.finish(t, "arxiv: ReadTimeout")
+    now[0] = 1035
+    r.tick()
+    r.decide(r.review()[0], dict(search=False, delay=300))
+    retry = r.claim()
+    assert retry["id"] == t["id"] and retry["tries"] == 2
+    assert retry["start"] == g["cursors"] and retry["end"] == 1035
+    assert r.checkpoint(retry, "arxiv", [])
+    r.finish(retry)
+    assert not r.review()
+    now[0] = 1095
+    r.tick()
+    assert r.rows("report")[0]["success"]
+    r.close()
+
+
+@pytest.mark.parametrize("total,complete", [(0, True), (201, False)])
+def test_snapshot_never_overstates_coverage(monkeypatch, total, complete):
+    from personal_agent.adapters.papers import Papers
+
+    calls = []
+
+    async def get(self, client, params, allowed):
+        calls.append(params)
+        entry = (
+            "<entry><published>2020-01-01T00:00:00Z</published><id>http://arxiv.org/abs/2001.00001</id><title>test</title></entry>"
+            if total
+            else ""
+        )
+        return f"<feed><totalResults>{total}</totalResults>{entry}</feed>".encode()
+
+    monkeypatch.setattr(Papers, "_get", get)
+    _, ok = asyncio.run(
+        Papers().read(dict(source="arxiv", topic="MoE", start=0, end=1700000000))
+    )
+    assert len(calls) == 1 and calls[0]["max_results"] == 200
+    assert ok is complete

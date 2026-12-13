@@ -18,7 +18,7 @@ def read_budget(task, now):
     """Limit short arXiv tail reads, including connector queue time."""
     remaining = task["period"] - now
     if task["end"] != task["period"] - 60 or task["end"] - task["start"]["arxiv"] > 300:
-        return None  # large windows may require several pages
+        return None  # allow full windows the normal source timeout
     attempts = max(1, 4 - task["tries"])
     # Leave two seconds for checkpoint/sealing and three per further retry.
     available = remaining - 2 - 3 * (attempts - 1)
@@ -416,6 +416,18 @@ class Runtime(Control):
             if t["tries"] >= 3 or not g["remaining"]:
                 self.stop(t, "failed")
                 continue
+            # A retry without checkpoints can absorb the final interval.
+            # Never change the range of a partially committed multi-source task.
+            cutoff = t["period"] - 60
+            if (
+                t["status"] == "retry"
+                and t["sources"] == ["arxiv"]
+                and not t["done"]
+                and t["end"] < cutoff <= now
+            ):
+                t["end"] = cutoff
+                g.pop("catch_up", None)
+                self.emit("RetryExtended", t["id"], end=cutoff)
             g["remaining"] -= 1
             self.put("goal", g)
             t.update(status="running", attempt=uid(), tries=t["tries"] + 1)

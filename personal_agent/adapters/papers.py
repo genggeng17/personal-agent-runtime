@@ -191,26 +191,19 @@ class Papers:
         query = f'all:"{topic}" AND submittedDate:[{date(request["start"])} TO {date(request["end"])}]'
         if request.get("title_only"):
             return await self._title(request, allowed, topic)
-        # Bound page count and retry a truncated window without advancing its cursor.
-        papers = {}
+        # A single snapshot avoids replaying earlier pages after a late timeout.
+        # Keep the same 200-entry ceiling and never advance a truncated window.
         async with httpx.AsyncClient(timeout=18) as client:
-            for offset in range(0, 200, 40):
-                raw = await self._get(
-                    client,
-                    dict(
-                        search_query=query,
-                        start=offset,
-                        max_results=8 if recent else 40,
-                        sortBy="submittedDate",
-                        sortOrder="descending" if recent else "ascending",
-                    ),
-                    allowed,
-                )
-                page, complete = parse_feed(raw, request, offset)
-                for p in page:
-                    papers[p["ref"]] = p
-                if recent:
-                    return page, complete
-                if complete:
-                    return list(papers.values()), True
-        return list(papers.values()), False
+            raw = await self._get(
+                client,
+                dict(
+                    search_query=query,
+                    start=0,
+                    max_results=8 if recent else 200,
+                    sortBy="submittedDate",
+                    sortOrder="descending" if recent else "ascending",
+                ),
+                allowed,
+            )
+        page, complete = parse_feed(raw, request)
+        return list({p["ref"]: p for p in page}.values()), complete
