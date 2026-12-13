@@ -63,6 +63,14 @@ class Runtime(Control):
 
     def context(self, g):
         gid = g["id"]
+        if g.get("kind") == "general":
+            return dict(
+                goal=g,
+                now=self.now(),
+                memories=self.memories(gid),
+                tasks=[],
+                questions=[],
+            )
         last = self.rows("report", gid, limit=1)
         decisions = [
             b
@@ -182,6 +190,8 @@ class Runtime(Control):
     def tick(self):
         now = self.now()
         for g in self.rows("goal", status="active"):
+            if g.get("kind") == "general":
+                continue
             if now >= g["due"]:
                 self.seal(g)
             elif g["next"] is not None and now >= g["next"]:

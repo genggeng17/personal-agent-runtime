@@ -22,7 +22,7 @@
 
 | 入口 | 谁作出决定 | 哪一步改变状态 |
 | --- | --- | --- |
-| 对话 | [AppRuntime](../personal_agent/api/app.py) 识别三种快捷指令，其余由模型回答 | 快捷指令走目标命令。普通对话仅注册只读工具，完整回复提交后可查历史 |
+| 对话 | [AppRuntime](../personal_agent/api/app.py) 识别周报和日历快捷指令，其余由模型回答 | 日历指令直接查询本站数据或提交日程，周报指令走目标命令。普通对话仅注册只读工具，完整回复提交后可查历史 |
 | 表单和 API | [Control](../personal_agent/runtime/control.py) 校验目标、版本和当前状态 | 业务命令在事务中保存变更和回执。连接和邮件建议有独立的校验路径 |
 | 周报与提醒 | [Service](../personal_agent/runtime/service.py) 轮询到期工作。[Runtime](../personal_agent/runtime/engine.py) 封存报告、发提醒、领取审议与任务 | 模型提出检索与复查计划或选择候选下标。运行时复核后入库，固定提醒和封存不依赖模型完成 |
 | 邮箱 | [MessageQueue](../personal_agent/runtime/messages.py) 分开轮询和批处理。用户选择是否调用模型 | 去重和游标一起提交。通知可携带建议，用户确认后才创建待办、提醒或日程 |

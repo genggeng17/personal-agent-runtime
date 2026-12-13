@@ -13,6 +13,8 @@ class Input(BaseModel):
 
 
 class Goal(Input):
+    kind: Literal["general", "weekly"] = "weekly"
+    scope: str = Field(default="", max_length=500)
     topic: Text
     session: Text = "main"
     zone: Text = "Asia/Shanghai"
@@ -105,6 +107,7 @@ class Grant(Input):
 
 
 class Chat(Input):
+    timezone: Text = "Asia/Shanghai"
     tools: Literal[
         "none", "web", "device", "mail", "zotero", "obsidian", "personal_github"
     ] = "web"

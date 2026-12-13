@@ -20,6 +20,7 @@ from ..runtime.service import Service
 from ..runtime.store import Conflict, atomic, encode, require
 from . import schemas as s
 from .accounts import portal
+from .calendar_chat import calendar_reply
 
 
 class AppRuntime(Runtime):
@@ -49,6 +50,10 @@ class AppRuntime(Runtime):
             return prev
         text = chat.message
         controlled = reply is None
+        calendar = False
+        if controlled:
+            reply = calendar_reply(self, key, chat)
+            calendar = reply is not None
         if reply is None:
             if match := re.fullmatch(r"每周追踪\s*(.{1,120})", text):
                 require(self.allowed(self.default_source), "请先在设置中启用论文来源")
@@ -62,6 +67,7 @@ class AppRuntime(Runtime):
                 reply = f"周报已受理，目标 {g['id']}，来源 {self.default_source}。"
             elif (
                 chat.goal
+                and self.get("goal", chat.goal).get("kind") != "general"
                 and (text.startswith("这期只看") or text.startswith("以后只看"))
                 and len(text) > 4
             ):
@@ -88,6 +94,7 @@ class AppRuntime(Runtime):
                 request=data,
                 context_version=self.context_version(chat.goal),
                 controlled=controlled,
+                calendar=calendar,
                 grants=grants,
                 reply=reply,
                 session=chat.session,
@@ -252,6 +259,13 @@ def create_app(
     @app.get("/")
     async def index():
         return FileResponse(Path(__file__).with_name("index.html"))
+
+    @app.post("/device/pair")
+    async def pair_device():
+        if not managed or not owner:
+            raise HTTPException(403, "仅管理员可配对电脑")
+        require(not devices.ws, "请先断开当前电脑")
+        return {"code": devices.issue_code()}
 
     @app.get("/state")
     async def state():
@@ -451,7 +465,8 @@ def create_app(
                     ctx["history"] = [
                         dict(user=t["request"]["message"], assistant=t["reply"])
                         for t in reversed(r.history(body.session, body.goal)[:8])
-                        if t.get("context_version") == version
+                        if not t.get("calendar")
+                        and t.get("context_version") == version
                         and t["request"].get("tools", "none") == body.tools
                         and (body.tools in ("web", "none") or t.get("grants") == scope)
                     ]

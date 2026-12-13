@@ -1,6 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from personal_agent.api.accounts import portal
 from personal_agent.api.app import create_app
@@ -45,6 +47,7 @@ def test_accounts(tmp_path, monkeypatch):
             == 400
         )
         assert c.post("/auth/invites").status_code == 403
+        assert c.post("/device/pair").status_code == 403
         assert c.get("/memory").json() == []
         assert c.get("/state", headers={"X-Account": "agent"}).status_code == 401
         snap = c.get("/state").json()
@@ -178,3 +181,41 @@ def test_two_devices_same_user_and_invite_expiry(tmp_path):
         c.post("/auth/logout")
         assert c.get("/state").status_code == 401
         assert c.get("/state", headers=first_headers).status_code == 200
+
+
+def test_pair_code(tmp_path, monkeypatch):
+    monkeypatch.delenv("NODE_TOKEN", raising=False)
+    app = portal(
+        create_app, tmp_path / "test.sqlite", token=OWNER["password"], background=False
+    )
+    with TestClient(app, headers=HEAD) as c:
+        assert c.post("/device/pair").status_code == 401
+        assert c.post("/auth/login", json=OWNER).is_success
+
+        def issue():
+            return {"Authorization": "Pair " + c.post("/device/pair").json()["code"]}
+
+        old = issue()
+        new = issue()
+        with (
+            pytest.raises(WebSocketDisconnect),
+            c.websocket_connect("/node", headers=old),
+        ):
+            pass
+        with c.websocket_connect("/node", headers=new) as ws:
+            ws.send_json(dict(root="first", tools={}))
+            assert c.get("/state").json()["device"]
+            assert c.post("/device/pair").status_code == 409
+        with (
+            pytest.raises(WebSocketDisconnect),
+            c.websocket_connect("/node", headers=new),
+        ):
+            pass
+        expired = issue()
+        space = app.state.spaces["agent"]
+        space.state.access.devices.pair_until = 0
+        with (
+            pytest.raises(WebSocketDisconnect),
+            c.websocket_connect("/node", headers=expired),
+        ):
+            pass

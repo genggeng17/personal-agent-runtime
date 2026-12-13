@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import secrets
+import time
 from typing import Literal
 
 import httpx
@@ -72,15 +73,30 @@ class Devices:
         self.pending = {}
         self.tools = {}
 
+        self.pair_code = None
+        self.pair_until = 0
+
+    def issue_code(self):
+        self.pair_code = secrets.token_urlsafe(24)
+        self.pair_until = time.monotonic() + 300
+        return self.pair_code
+
     async def connect(self, ws: WebSocket):
         token = os.getenv("NODE_TOKEN", "")
+        auth = ws.headers.get("authorization", "").encode()
+        if ws.headers.get("origin") or self.ws:
+            return await ws.close(code=1008)
+        prefix = ""
         if (
-            len(token) < 32
-            or ws.headers.get("origin")
-            or not secrets.compare_digest(
-                ws.headers.get("authorization", "").encode(),
-                ("Bearer " + token).encode(),
-            )
+            self.pair_code
+            and time.monotonic() < self.pair_until
+            and secrets.compare_digest(auth, ("Pair " + self.pair_code).encode())
+        ):
+            self.pair_code = None
+            # A new pairing must not inherit an older device's service grants.
+            prefix = secrets.token_hex(12) + ":"
+        elif len(token) < 32 or not secrets.compare_digest(
+            auth, ("Bearer " + token).encode()
         ):
             return await ws.close(code=1008)
         await ws.accept()
@@ -104,10 +120,11 @@ class Devices:
                 or len(json.dumps(hello)) > 48000
             ):
                 return await ws.close(code=1008)
+            self.pair_code = None
             self.ws = ws
             self.tools = hello["tools"]
-            self.root = hello.get("root", "")
-            self.server = hello.get("server", "")
+            self.root = prefix + hello["root"] if hello.get("root") else ""
+            self.server = prefix + hello["server"] if hello.get("server") else ""
             self.service = hello.get("service", "")
             self.changed()
             while True:

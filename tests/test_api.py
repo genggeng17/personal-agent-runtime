@@ -111,3 +111,48 @@ def test_workspace_assets_and_sessions(tmp_path):
             ("B", "other"),
         ]
         assert "reply" not in recent[0]
+
+
+def test_general_goal_without_weekly_work(tmp_path):
+    app = create_app(tmp_path / "goals.sqlite", background=False)
+    with TestClient(app) as c:
+        g = post(
+            c, "/goals", dict(kind="general", topic="搬家", scope="列出预算")
+        ).json()
+        url = "/goals/" + g["id"]
+        assert g["due"] is None and g["sources"] == []
+        assert c.get(url).json()["goal"]["scope"] == "列出预算"
+        assert post(c, url + "/review").status_code == 409
+        assert post(c, url + "/pause").status_code == 200
+        assert post(c, url + "/resume").status_code == 200
+        assert (
+            post(c, url, dict(version=3, topic="搬家计划"), method="PATCH").status_code
+            == 200
+        )
+        app.state.runtime.tick()
+        assert not app.state.runtime.rows("batch")
+        assert not c.get("/state").json()["task"]
+        reply = post(c, "/chat", dict(session="B", goal=g["id"], message="进度"))
+        assert "搬家计划" in reply.text and "列出预算" in reply.text
+
+
+def test_calendar_chat_persistence(tmp_path):
+    path = tmp_path / "calendar.sqlite"
+    payload = dict(session="A", message="新建日程 2027-01-02 09:00-10:30 搬家")
+    with TestClient(create_app(path, background=False)) as c:
+        first = post(c, "/chat", payload, "one")
+        assert "已添加到日历" in first.text
+        assert first.text == post(c, "/chat", payload, "one").text
+        for invalid in ("09:00-08:00", "09:00-25:00"):
+            body = dict(payload, message="新建日程 明天 " + invalid + " 无效")
+            assert "event: failure" in post(c, "/chat", body).text
+        assert len(c.get("/state").json()["appointment"]) == 1
+
+    with TestClient(create_app(path, background=False)) as c:
+        body = dict(session="B", message="查看2027-01-02的日程", timezone="UTC")
+        assert "01:00–02:30 搬家" in post(c, "/chat", body).text
+        (item,) = c.get("/state").json()["appointment"]
+        assert post(
+            c, f"/appointments/{item['id']}?version=1", method="DELETE"
+        ).is_success
+        assert "没有安排" in post(c, "/chat", body).text

@@ -135,6 +135,7 @@ $("search").oninput = renderNav;
 function renderNav() {
   const title = page === "chat" ? name() : pages[page][0];
   $("crumb").textContent = title || "Personal Assistant";
+  $("crumb").hidden = page !== "chat";
   $("crumb").classList.toggle("fallback", !title);
   const count = data?.question.filter((q) => q.status === "open").length || 0;
   const latest = data?.notice.find(n => n.count)?.id;
@@ -177,7 +178,10 @@ function renderNav() {
     "<p>" + ($("search").value ? "没有匹配的会话" : "暂无会话") + "</p>";
 }
 function show(id) {
-  $("options").hidePopover();
+  const back = $("return");
+  back.dataset.page = id === "schedules" ? "calendar" : "chat";
+  back.title = id === "schedules" ? "返回日历" : "返回对话";
+  back.setAttribute("aria-label", back.title);
 
   page = id;
   for (let section of document.querySelectorAll("main>section"))
@@ -186,9 +190,10 @@ function show(id) {
   renderNav();
 }
 function linked() {
+  const archived = goalBy(goal)?.status === "cancelled";
   $("related").innerHTML =
     '<option value="">不关联目标</option>' +
-    (data?.goal || [])
+    (data?.goal || []).filter(g => g.status !== "cancelled")
       .map(
         (g) =>
           '<option value="' +
@@ -201,7 +206,10 @@ function linked() {
       )
       .join("");
   $("related").value = goal || "";
-  $("linked").textContent = goalBy(goal)?.topic || "关联目标";
+  if (archived) $("related").selectedIndex = -1;
+  $("message").disabled = $("send").disabled = archived;
+  $("message").placeholder = archived ? "目标已取消，打开新对话继续" : "输入消息…";
+  $("linked").textContent = archived ? "历史对话" : goalBy(goal)?.topic || "关联目标";
 }
 async function switchTo(s, g) {
   if (controller) {
@@ -314,7 +322,7 @@ $("talk").onsubmit = async (e) => {
   bottom();
   try {
     const res = await fetch("/chat", {
-      ...request({ message, session, goal, tools: access }),
+      ...request({ message, session, goal, tools: access, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
       signal: controller.signal,
     });
     if (!res.ok) throw Error("提交失败，请检查输入");
@@ -468,15 +476,16 @@ function progress(g) {
     })
     .join("");
 }
+const guide = '<a href="https://github.com/genggeng17/personal-agent-runtime/blob/main/docs/设备与部署.md" target="_blank" rel="noreferrer">查看接入指南 ↗</a>';
 const services = {
   arxiv: ["book", "检索公开论文。关闭后周报也将停止查询 arXiv。"],
   web: ["search", "使用 Exa 搜索网页，查询词会发送给搜索服务。"],
   github: ["tasks", "搜索公开仓库，不使用个人账号。"],
   personal_github: ["shield", "列出账号可见的最近 30 个仓库，包括私有仓库的名称和链接。"],
   mail: ["inbox", "按需读取邮件。授权后可单独开启新消息监听和批量汇总。"],
-  files: ["panel", "在指定目录内列出、搜索和读取文本文件。", "在个人电脑上配置 NODE_TOKEN，选择专用共享目录并启动节点。"],
-  zotero: ["book", "搜索文献并读取条目信息。", "将本机 MCP 配置的 service 设为 zotero，开放 zotero_search_items 或 zotero_get_item_metadata，启动节点后授权。"],
-  obsidian: ["compose", "搜索笔记并读取内容。", "将本机 MCP 配置的 service 设为 obsidian，开放 search_notes 或 read_note，启动节点后授权。"],
+  files: ["panel", "只读访问你选择的共享文件夹。", "请在电脑上重新选择共享文件夹。"],
+  zotero: ["book", "搜索文献并读取条目信息。", "请先在电脑上接入 Zotero，再回来授权。"],
+  obsidian: ["compose", "搜索笔记并读取内容。", "请先在电脑上接入 Obsidian，再回来授权。"],
 };
 function connectionRow(item) {
   const [glyph, text] = services[item.id];
@@ -508,9 +517,19 @@ function renderConnections() {
   const items = data.connections;
   const personal = items.filter(x => !x.builtin);
   $("sources").innerHTML = list(items.filter(x => x.builtin), connectionRow);
-  $("connections").innerHTML = list(personal, connectionRow);
-  $("nodeState").textContent = data.device ? "设备在线" : "设备离线";
+  const cloud = x => ["mail", "personal_github"].includes(x.id);
+  $("connections").innerHTML = list(personal.filter(cloud), connectionRow);
+  $("computer").hidden = !account.admin;
+  $("pair").hidden = data.device;
+  $("deviceServices").innerHTML = account.admin
+    ? list(personal.filter(x => !cloud(x) && (data.device || x.enabled)), connectionRow) : "";
+  $("deviceServices").hidden = !$("deviceServices").childElementCount;
+  $("nodeState").textContent = data.device ? "已连接" : "未连接";
   $("nodeState").classList.toggle("live", data.device);
+  if (data.device && $("modal").open && $("pairCode")) {
+    $("modal").close();
+    toast("电脑已连接，请选择要授权的服务");
+  }
   const picker = $("access");
   const previous = picker.value;
   const choices = [
@@ -538,11 +557,12 @@ function render() {
         data.model ||
         "远程模型";
   $("goalList").innerHTML = list(
-    data.goal,
+    data.goal.filter(g => g.status !== "cancelled"),
     (g) => {
       let url = "/goals/" + g.id;
       return (
         head("target", g.topic, state[g.status], g.status === "active") +
+        (g.kind === "general" ? '<p class="sub">' + esc(g.scope || "通用目标") + "</p>" :
         '<p class="sub">' +
         esc(g.sources.map((s) => sources[s]).join("、")) +
         " · 截止 " +
@@ -556,21 +576,19 @@ function render() {
         esc(g.scope || "不限") +
         "　 本期 " +
         esc(g.period_scope || "沿用长期") +
-        "</p>" +
+        "</p>") +
         '<div class="actions">' +
         btn(url + "/discuss", "讨论目标") +
-        (g.status === "cancelled"
-          ? ""
-          : (g.status === "active"
+        (g.status === "active"
               ? btn(url + "/pause", "暂停") +
-                (g.blocked
+                (g.kind === "general" ? "" : g.blocked
                   ? btn(url + "/allow", "允许重新检索")
                   : btn(url + "/review", "立即复查"))
               : btn(url + "/resume", "恢复")) +
             btn(url + "/edit", "编辑") +
-            btn(url + "/cancel", "取消目标", "danger")) +
+            btn(url + "/cancel", "取消目标", "danger") +
         "</div>" +
-        progress(g) +
+        (g.kind === "general" ? "" : progress(g)) +
         data.report
           .filter((x) => x.goal === g.id)
           .map(report)
@@ -579,8 +597,8 @@ function render() {
     },
     empty(
       "target",
-      "还没有研究目标",
-      "新建一份周报，持续追踪你关心的研究方向。",
+      "还没有目标",
+      "写下想完成的事，在不同对话中关联同一个目标。",
     ),
   );
   $("plans").innerHTML = list(
@@ -617,7 +635,7 @@ function render() {
       list(data.notice, (n) => head("bell", n.text, date(n.at)) +
         (n.detail ? `<details data-digest="${esc(n.id)}" ${expanded.has(n.id)?"open":""}><summary>查看汇总</summary><p class="digest">` + esc(n.detail) + '</p></details>' : "") + suggestions(n)) +
       data.report.map(report).join("") ||
-    empty("inbox", "收件箱是空的", "待答问题、周报与计划提醒会显示在这里。");
+    empty("inbox", "收件箱是空的", "待答问题、提醒和最新进展会显示在这里。");
 }
 async function refresh() {
   let id = ++revision;
@@ -628,6 +646,12 @@ async function refresh() {
   if (id !== revision) return;
   data = snapshot;
   recents = sessions;
+  if (goal && goalBy(goal)?.status === "cancelled" && page === "goals" && !controller) {
+    session = sessionStorage.studySession = crypto.randomUUID();
+    goal = null;
+    sessionStorage.studyGoal = "";
+    await history();
+  }
   if (goal && !goalBy(goal)) {
     goal = null;
     sessionStorage.studyGoal = "";
@@ -664,8 +688,8 @@ $("add").onclick = () =>
   modal(
     "添加到工作区",
     '<button data-do="create" type="button">' +
-      icon("book") +
-      '新建周报</button><button data-do="schedule" type="button">' +
+      icon("target") +
+      '新建目标</button><button data-do="schedule" type="button">' +
       icon("calendar") +
       "新建提醒</button>",
   );
@@ -734,24 +758,30 @@ function create() {
         "</option>",
     )
     .join("");
-  if (!options) return toast("请先在设置中启用 arXiv");
   modal(
-    "新建周报",
-    field("研究主题", "topic") +
-      '<label>论文来源<select name="source">' +
-      options +
+    "新建目标",
+    field("目标名称", "topic") +
+      '<label>类型<select name="kind"><option value="general">通用目标</option>' +
+      '<option value="weekly">论文周报</option></select></label>' +
+      '<div id="generalFields"><label>目标说明（可选）<textarea name="scope" rows="3" maxlength="500" placeholder="希望达到什么结果？有哪些要求？"></textarea></label>' +
+      '<p class="sub">关联对话后，助手会参考目标和说明。通用目标不会自动运行后台任务。</p></div>' +
+      '<div id="weeklyFields" hidden><label>论文来源<select name="source">' +
+      (options || '<option value="">请先在设置中启用 arXiv</option>') +
       "</select></label>" +
       field("待确认问题（可选）", "question", "", false) +
-      '<p class="sub">每周五 18:00 按上海时间交付，检索至 17:59。远程模型会使用相关目标和论文资料。</p>',
-    (x) =>
-      api("/goals", {
-        topic: x.topic,
-        sources: [x.source],
-        question: x.question || null,
-        session,
-      }),
-    "创建周报",
+      '<p class="sub">每周五 18:00 按上海时间交付，检索至 17:59。远程模型会使用相关目标和论文资料。</p></div>',
+    (x) => {
+      const base = { topic: x.topic, kind: x.kind, session };
+      if (x.kind === "general") return api("/goals", { ...base, scope: x.scope });
+      if (!x.source) throw Error("请先在设置中启用 arXiv");
+      return api("/goals", { ...base, sources: [x.source], question: x.question || null });
+    },
+    "创建目标",
   );
+  $("editor").elements.kind.onchange = (e) => {
+    $("generalFields").hidden = e.target.value !== "general";
+    $("weeklyFields").hidden = e.target.value === "general";
+  };
 }
 function binding(item) {
   const mail = item.id === "mail";
@@ -875,7 +905,7 @@ async function action(target) {
       return modal(item.label, "<p>当前账号没有独立的连接配置。管理员的私人账号和设备仅限本人使用。</p>");
     }
     if (!item.enabled && !item.ready) {
-      return modal("连接 " + item.label, "<p>" + services[item.id][2] + "</p>");
+      return modal("连接 " + item.label, "<p>" + services[item.id][2] + "</p>" + guide);
     }
     const label = item.enabled ? "撤销授权" : "授权";
     const tools = item.tools.length ? "<p>允许调用 " + esc(item.tools.join("、")) + "</p>" : "";
@@ -886,13 +916,6 @@ async function action(target) {
   }
   if (op === "create") return create();
   if (op === "schedule") return schedule();
-  if (op === "compare") {
-    $("message").value =
-      "请从研究问题、方法和实验结果三个方面对比以下两篇论文：\n1. \n2. ";
-    resize();
-    $("message").focus();
-    return;
-  }
   if (!path) return;
   const [, kind, id, verb] = path.split("/"),
     g = goalBy(id),
@@ -909,7 +932,9 @@ async function action(target) {
     if (s) return schedule(s);
     return modal(
       "编辑目标",
-      field("主题", "topic", g.topic) +
+      g.kind === "general"
+        ? field("目标名称", "topic", g.topic) + field("目标说明", "scope", g.scope, false)
+        : field("主题", "topic", g.topic) +
         field("长期限定", "scope", g.scope, false) +
         field("本期限定", "period_scope", g.period_scope, false),
       (x) => {
@@ -929,7 +954,7 @@ async function action(target) {
         (verb === "revoke"
           ? "停止该来源的新检索，之后可以重新启用。"
           : g
-            ? "停止该目标的所有关联任务。取消后无法恢复。"
+            ? "目标将从 Goals 移除，相关任务会停止。历史对话保留，取消后无法恢复。"
             : "停止选中的任务。已取消的检索需要显式允许才能重新派发。") +
         "</p>",
       () => api(path, {}),
@@ -967,6 +992,34 @@ $("inviteButton").onclick=async()=>{
       catch { toast("邀请码已选中，请手动复制"); }
     };
   } catch(e) { error(e); }
+};
+$("pair").onclick = async () => {
+  const button = $("pair");
+  button.disabled = true;
+  try {
+    const {code} = await api("/device/pair", {});
+    const url = new URL("/node", location.href);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    const command = 'mkdir -p "$HOME/AgentShare" && uv run --locked python -m personal_agent.node ' +
+      url.href + ' "$HOME/AgentShare" --pair';
+    modal("连接个人电脑", `
+      <p>在电脑的项目目录中运行下方命令，按提示粘贴配对码。默认共享主目录下的 AgentShare 文件夹。</p>
+      <pre id="pairCommand">${esc(command)}</pre>
+      <button type="button" id="copyCommand">复制命令</button>
+      <label>一次性配对码 · 5 分钟有效<input readonly id="pairCode" value="${esc(code)}"></label>
+      <button type="button" id="copyCode">复制配对码</button>
+      <p class="sub">连接后在这里授权，退出电脑端程序即断开。请勿分享配对码。</p>${guide}`);
+    $("modal").addEventListener("close", () => {
+      if ($("pairCode")) $("fields").replaceChildren();
+    }, {once:true});
+    for (const [id, value] of [["copyCode", code], ["copyCommand", command]]) {
+      $(id).onclick = async () => {
+        try { await navigator.clipboard.writeText(value); $(id).textContent = "已复制"; }
+        catch { toast("请手动复制"); }
+      };
+    }
+  } catch(e) { error(e); }
+  finally { button.disabled = false; }
 };
 $("logout").onclick=async()=>{
   try {

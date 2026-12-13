@@ -45,7 +45,7 @@ uvicorn.run("personal_agent.api.app:app",host="127.0.0.1",port=int(sys.argv[1]),
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel="chrome", headless=True)
-            page = browser.new_page()
+            page = browser.new_context().new_page()
             page.set_default_timeout(6000)
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
@@ -54,7 +54,37 @@ uvicorn.run("personal_agent.api.app:app",host="127.0.0.1",port=int(sys.argv[1]),
             page.fill("#password", "test-owner-only")
             page.click("#loginButton")
             expect(page.locator("#mode")).to_contain_text("后台在线")
+            expect(
+                page.locator("#suggestions, #more, .foot [data-page=settings]")
+            ).to_have_count(0)
+            expect(page.get_by_role("button", name="设置", exact=True)).to_have_count(1)
+            for width in (320, 375, 768, 1280):
+                page.set_viewport_size(dict(width=width, height=800))
+                if os.environ.get("PA_SCREENSHOTS"):
+                    page.screenshot(
+                        path=f"{os.environ['PA_SCREENSHOTS']}/home-{width}.png"
+                    )
+                assert page.evaluate(
+                    "document.querySelector('#talk').scrollWidth <= document.querySelector('#talk').clientWidth"
+                )
             page.click('nav [data-page="calendar"]')
+            chat = page.context.new_page()
+            chat.goto(page.url)
+            chat.fill("#message", "新建日程 今天 14:00-15:00 同步验证")
+            chat.click("#send")
+            expect(chat.locator("#history")).to_contain_text("已添加到日历")
+            expect(page.locator("#agenda")).to_contain_text("同步验证")
+            page.click("#agenda [data-edit]")
+            page.fill('input[name="title"]', "读回验证")
+            page.click("#save")
+            expect(page.locator("#agenda")).to_contain_text("读回验证")
+            chat.fill("#message", "今天有什么安排？")
+            chat.click("#send")
+            expect(chat.locator("#history")).to_contain_text("14:00–15:00 读回验证")
+            page.click("#agenda [data-remove]")
+            page.click("#save")
+            expect(page.locator("#agenda")).to_contain_text("当天还没有日程")
+            chat.close()
             page.click("#newEvent")
             page.fill('input[name="title"]', "独立日程")
             page.click("#save")
@@ -64,7 +94,7 @@ uvicorn.run("personal_agent.api.app:app",host="127.0.0.1",port=int(sys.argv[1]),
             page.click("#save")
             expect(page.locator("#agenda")).to_contain_text("本周讨论")
             page.click("#return")
-            page.click('.foot [data-page="settings"]')
+            page.click('header [data-page="settings"]')
             page.click('button[data-do="grant"][data-id="mail"]')
             page.click("#save")
             page.click('[data-do="listen"]')
@@ -74,7 +104,7 @@ uvicorn.run("personal_agent.api.app:app",host="127.0.0.1",port=int(sys.argv[1]),
             expect(page.locator("#letters")).to_contain_text("20 条新消息")
             page.click("#letters summary")
             expect(page.locator(".digest")).to_contain_text("Mock subject 19")
-            page.click('.foot [data-page="settings"]')
+            page.click('header [data-page="settings"]')
             page.click('[data-do="listen"]')
             page.click("#save")
             expect(page.locator('[data-do="listen"]')).to_have_text("开启新消息监听")
@@ -98,8 +128,8 @@ uvicorn.run("personal_agent.api.app:app",host="127.0.0.1",port=int(sys.argv[1]),
             assert other.evaluate(
                 "document.querySelector('#calendar').scrollWidth<=375"
             )
-            other.click("#more")
-            other.click('#options [data-page="settings"]')
+            other.click('header [data-page="settings"]')
+            expect(other.locator("#computer")).to_be_hidden()
             expect(other.locator("#inviteButton")).to_be_hidden()
             other.click('[data-do="bind"][data-id="mail"]')
             other.fill('input[name="user"]', "mock@qq.com")
@@ -142,9 +172,28 @@ uvicorn.run("personal_agent.api.app:app",host="127.0.0.1",port=int(sys.argv[1]),
             page.reload()
             page.click('[data-page="goals"]')
             expect(page.locator("#goalList")).to_contain_text("已暂停")
+            page.click('#goals [data-do="create"]')
+            expect(page.locator('select[name="source"]')).to_be_hidden()
+            page.fill('input[name="topic"]', "搬家准备")
+            page.fill('textarea[name="scope"]', "列出预算")
+            page.click("#save")
+            expect(page.locator("#goalList")).to_contain_text("列出预算")
+            move = page.locator("#goalList article").filter(has_text="搬家准备")
+            move.get_by_text("取消目标", exact=True).click()
+            page.click("#back")
+            expect(move).to_be_visible()
+            move.get_by_text("取消目标", exact=True).click()
+            page.click("#save")
+            expect(move).to_have_count(0)
+            expect(page.locator("#related")).not_to_contain_text("搬家准备")
+            page.reload()
+            page.click('nav [data-page="goals"]')
+            expect(page.locator("#goalList")).to_contain_text("已暂停")
+            expect(move).to_have_count(0)
             page.set_viewport_size(dict(width=375, height=720))
             assert page.evaluate("document.documentElement.scrollWidth<=375")
-            page.click("#more")
+            page.click("#expand")
+            page.click('nav [data-page="calendar"]')
             page.click('[data-page="schedules"]')
             page.click('#schedules [data-do="schedule"]')
             page.fill('input[name="text"]', "开会")
@@ -154,8 +203,10 @@ uvicorn.run("personal_agent.api.app:app",host="127.0.0.1",port=int(sys.argv[1]),
             page.click("#theme")
             expect(page.locator("html")).to_have_class("dark")
             page.click("#new")
-            page.click('#suggestions [data-do="create"]')
+            page.click("#add")
+            page.click('#fields [data-do="create"]')
             page.fill('input[name="topic"]', "Test")
+            page.select_option('select[name="kind"]', "weekly")
             page.select_option('select[name="source"]', "demo")
             page.fill('input[name="question"]', "偏好？")
             page.click("#save")
@@ -169,13 +220,10 @@ uvicorn.run("personal_agent.api.app:app",host="127.0.0.1",port=int(sys.argv[1]),
             page.fill('input[name="answer"]', "性能")
             page.click("#save")
             expect(page.locator(".progress")).to_have_count(0)
-            page.click("#more")
-            page.click('#options [data-page="settings"]')
+            page.click('header [data-page="settings"]')
             expect(page.locator("#sources")).to_contain_text("arXiv")
             expect(page.locator("#sources")).to_contain_text("网页搜索")
-            expect(page.locator("#connections")).to_contain_text("Zotero")
-            expect(page.locator("#connections")).to_contain_text("Obsidian")
-            expect(page.locator("#nodeState")).to_have_text("设备离线")
+            expect(page.locator("#nodeState")).to_have_text("未连接")
             expect(page.locator("#sources [role=switch]")).to_have_count(3)
             page.click('[data-id="github"]')
             expect(page.locator('[data-id="github"]')).to_have_attribute(
@@ -186,9 +234,44 @@ uvicorn.run("personal_agent.api.app:app",host="127.0.0.1",port=int(sys.argv[1]),
             expect(page.locator('[data-id="github"]')).to_have_attribute(
                 "aria-checked", "true"
             )
-            page.click('[data-id="zotero"]')
-            expect(page.locator("#modal")).to_contain_text("zotero_search_items")
-            page.click("#back")
+            if os.environ.get("PA_SCREENSHOTS"):
+                page.screenshot(path=f"{os.environ['PA_SCREENSHOTS']}/settings.png")
+            page.click("#pair")
+            expect(page.locator("#pairCommand")).to_contain_text("--pair")
+            assert "NODE_TOKEN" not in page.inner_text("#modal")
+            code = page.input_value("#pairCode")
+            share = Path(tmp) / "AgentShare"
+            share.mkdir()
+            node = subprocess.Popen(
+                [
+                    ".venv/bin/python",
+                    "-m",
+                    "personal_agent.node",
+                    f"ws://127.0.0.1:{port}/node",
+                    str(share),
+                    "--pair",
+                ],
+                stdin=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+            try:
+                node.stdin.write(code + "\n")
+                node.stdin.close()
+                expect(page.locator("#modal")).not_to_be_visible()
+                expect(page.locator("#nodeState")).to_have_text("已连接")
+                expect(page.locator("#deviceServices")).to_contain_text("Zotero")
+                expect(page.locator("#deviceServices")).to_contain_text("Obsidian")
+                page.click('[data-id="files"]')
+                page.click("#save")
+                expect(page.locator('[data-id="files"]')).to_have_text("撤销授权")
+                page.click('[data-id="files"]')
+                page.click("#save")
+                expect(page.locator('[data-id="files"]')).to_have_text("授权")
+            finally:
+                node.terminate()
+                node.wait(timeout=5)
+            expect(page.locator("#nodeState")).to_have_text("未连接")
             assert page.evaluate("document.querySelector('#settings').scrollWidth<=375")
             page.click("#return")
             page.click("#expand")

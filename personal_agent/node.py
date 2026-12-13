@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import getpass
 import hashlib
 import json
 import os
@@ -12,7 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from websockets.asyncio.client import connect
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from .catalog import MCP_SERVICES
 
@@ -95,13 +96,17 @@ def files(root, command, path=".", query=""):
         return results
 
 
-async def serve(url, root, config):
+async def serve(url, root, config, pair=False):
     u = urlsplit(url)
     if u.scheme != "wss" and not (
         u.scheme == "ws" and u.hostname in ("localhost", "127.0.0.1", "::1")
     ):
         raise ValueError("远程连接需要 wss")
-    token = os.environ["NODE_TOKEN"]
+    auth = (
+        "Pair " + getpass.getpass("请输入一次性配对码：").strip()
+        if pair
+        else "Bearer " + os.environ["NODE_TOKEN"]
+    )
     async with AsyncExitStack() as stack:
         tools = {}
         root_id = hashlib.sha256(
@@ -132,7 +137,7 @@ async def serve(url, root, config):
                     tools[t.name] = t.inputSchema
         async for ws in connect(
             url,
-            additional_headers={"Authorization": "Bearer " + token},
+            additional_headers={"Authorization": auth},
             max_size=65536,
             proxy=None,
         ):
@@ -176,7 +181,11 @@ async def serve(url, root, config):
                         )
                     )
             except ConnectionClosed:
-                await asyncio.sleep(3)
+                if not pair:
+                    await asyncio.sleep(3)
+            if pair:
+                print("连接已断开，请在设置中重新配对。")
+                return
 
 
 if __name__ == "__main__":
@@ -184,8 +193,16 @@ if __name__ == "__main__":
     parser.add_argument("url")
     parser.add_argument("root", type=Path)
     parser.add_argument("--mcp", type=Path)
+    parser.add_argument(
+        "--pair", action="store_true", help="使用网页设置中的一次性配对码"
+    )
     args = parser.parse_args()
     root = args.root.resolve(strict=True)
     if not root.is_dir() or root in (Path("/"), Path.home()):
         parser.error("请选择专用共享目录")
-    asyncio.run(serve(args.url, root, args.mcp))
+    try:
+        asyncio.run(serve(args.url, root, args.mcp, args.pair))
+    except InvalidStatus as exc:
+        if args.pair and exc.response.status_code == 403:
+            parser.error("配对码无效、已过期或电脑已连接，请检查网页设置")
+        raise

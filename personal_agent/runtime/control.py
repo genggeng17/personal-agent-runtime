@@ -79,6 +79,28 @@ class Control(Store):
         now = self.now()
         if op == "create":
             zone = p.get("zone", "Asia/Shanghai")
+            if p.get("kind") == "general":
+                require(
+                    not p.get("due") and not p.get("question"), "通用目标不使用周报设置"
+                )
+                return self.put(
+                    "goal",
+                    dict(
+                        id=uid(),
+                        kind="general",
+                        version=1,
+                        revision=1,
+                        status="active",
+                        topic=p["topic"],
+                        session=p.get("session", "main"),
+                        scope=p.get("scope", ""),
+                        sources=[],
+                        due=None,
+                        next=None,
+                        remaining=0,
+                    ),
+                    "GoalCreated",
+                )
             default = weekly(now, zone)
             due = p.get("due", default)
             require(now < due <= now + WEEK + 3600, "首次截止须在未来一周内")
@@ -98,7 +120,7 @@ class Control(Store):
                 topic=p["topic"],
                 session=p.get("session", "main"),
                 sources=list(dict.fromkeys(sources)),
-                scope="",
+                scope=p.get("scope", ""),
                 period_scope=None,
                 question=p.get("question"),
                 budget=budget,
@@ -113,6 +135,11 @@ class Control(Store):
         if op in ("edit", "resume", "pause", "review", "cancel"):
             g = self.get("goal", id)
             require(g["status"] != "cancelled")
+            if g.get("kind") == "general":
+                require(
+                    op != "review" and not ({"period_scope", "blocked"} & p.keys()),
+                    "仅周报支持此操作",
+                )
             if op == "review":
                 require(
                     g["status"] == "active" and g["remaining"] > 0 and not g["blocked"]

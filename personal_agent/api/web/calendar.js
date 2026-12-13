@@ -19,7 +19,7 @@ export function setupCalendar({api,modal,esc,btn}) {
     }
     const end = item ? day(item.end) : new Date(start.getTime()+3600000);
     modal(item ? "编辑日程" : "新建日程",
-      `<label>标题<input name="title" required maxlength="100" placeholder="例如，课题组周会" value="${esc(item?.title)}"></label>
+      `<label>标题<input name="title" required maxlength="100" placeholder="例如，朋友聚餐" value="${esc(item?.title)}"></label>
       <label>开始时间<input type="datetime-local" name="start" required value="${local(start)}"></label>
       <label>结束时间<input type="datetime-local" name="end" required value="${local(end)}"></label>
       <label>备注<textarea name="notes" rows="2" maxlength="1000" placeholder="地点、会议链接或其他信息">${esc(item?.notes)}</textarea></label>
