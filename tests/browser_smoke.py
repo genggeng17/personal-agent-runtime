@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
     env = dict(
         os.environ,
         AGENT_DB=str(Path(tmp) / "demo.sqlite"),
-        AGENT_TOKEN="",
+        AGENT_TOKEN="test-owner-only",
         AGENT_MODEL="",
     )
     proc = subprocess.Popen(
@@ -39,12 +39,57 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(f"http://127.0.0.1:{port}")
+            page.fill("#username", "agent")
+            page.fill("#password", "test-owner-only")
+            page.click("#loginButton")
             expect(page.locator("#mode")).to_contain_text("后台在线")
+            page.click('nav [data-page="calendar"]')
+            page.click("#newEvent")
+            page.fill('input[name="title"]', "独立日程")
+            page.click("#save")
+            expect(page.locator("#agenda")).to_contain_text("独立日程")
+            page.click("#agenda [data-edit]")
+            page.fill('input[name="title"]', "本周讨论")
+            page.click("#save")
+            expect(page.locator("#agenda")).to_contain_text("本周讨论")
+            page.click("#return")
+            page.click('.foot [data-page="settings"]')
+            page.click("#inviteButton")
+            code = page.input_value("#inviteCode")
+            page.click("#back")
+            page.click("#return")
+            other = browser.new_page(viewport={"width": 375, "height": 760})
+            other.set_default_timeout(6000)
+            other.on("pageerror", lambda error: errors.append(str(error)))
+            other.goto(page.url)
+            other.click("#changeMode")
+            other.fill("#username", "new_member")
+            other.fill("#password", "sandbox-testing-123")
+            other.fill("#invite", code)
+            other.click("#loginButton")
+            expect(other.locator("#accountName")).to_have_text("new_member")
+            other.click("#expand")
+            other.click('nav [data-page="calendar"]')
+            expect(other.locator("#agenda")).to_contain_text("当天还没有日程")
+            assert other.evaluate(
+                "document.querySelector('#calendar').scrollWidth<=375"
+            )
+            other.click("#more")
+            other.click('#options [data-page="settings"]')
+            expect(other.locator("#inviteButton")).to_be_hidden()
+            other.click("#logout")
+            expect(other.locator("#loginButton")).to_be_visible()
+            other.close()
+            page.click('nav [data-page="calendar"]')
+            page.click("#agenda [data-remove]")
+            page.click("#save")
+            expect(page.locator("#agenda")).not_to_contain_text("本周讨论")
+            page.click("#return")
             page.fill("#message", "每周追踪 MoE")
             page.click("#talk button.primary")
             expect(page.locator("#history")).to_contain_text("已受理")
             expect(page).to_have_title("Personal Assistant")
-            expect(page.locator("nav button")).to_have_text(["Goals"])
+            expect(page.locator("nav button")).to_have_text(["Goals", "日历"])
             assert page.locator("button").evaluate_all(
                 "buttons=>buttons.every(b=>getComputedStyle(b).borderWidth==='0px')"
             )

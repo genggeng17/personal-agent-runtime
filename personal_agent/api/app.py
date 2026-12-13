@@ -18,6 +18,7 @@ from ..runtime.engine import Runtime
 from ..runtime.service import Service
 from ..runtime.store import Conflict, atomic, encode, require
 from . import schemas as s
+from .accounts import portal
 
 
 class AppRuntime(Runtime):
@@ -113,6 +114,7 @@ class AppRuntime(Runtime):
                 "task",
                 "question",
                 "schedule",
+                "appointment",
                 "notice",
                 "permission",
                 "report",
@@ -135,7 +137,14 @@ def stream(data, event="message", seq=None):
 
 
 def create_app(
-    path=None, clock=None, model=None, papers=None, background=True, token=None
+    path=None,
+    clock=None,
+    model=None,
+    papers=None,
+    background=True,
+    token=None,
+    managed=False,
+    owner=True,
 ):
     locks = WeakValueDictionary()
     capacity = asyncio.Semaphore(4)
@@ -153,7 +162,7 @@ def create_app(
         app.state.runtime = r
         r.default_source = "arxiv" if isinstance(agent, Remote) else "demo"
         adapter = papers or Papers()
-        app.state.access = Access(r, devices, adapter)
+        app.state.access = Access(r, devices, adapter, owner=owner)
         devices.changed = r.device_changed
         r.tick()
         runner = (
@@ -179,7 +188,10 @@ def create_app(
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
-        if password:
+        if managed:
+            if "session_valid" not in request.scope:
+                return JSONResponse({}, 401)
+        elif password:
             import base64
 
             expected = (
@@ -239,7 +251,7 @@ def create_app(
             **r.snapshot(),
             connections=list(app.state.access.catalog().values()),
             device=bool(devices.ws),
-            mailbox=mailbox_ready(),
+            mailbox=owner and mailbox_ready(),
             model=getattr(agent, "label", None),
             mode="stub" if isinstance(agent, Stub) else "model",
             running=bool(app.state.runner and not app.state.runner.done()),
@@ -299,6 +311,7 @@ def create_app(
 
     for route, op, schema, patch in [
         ("/goals", "create", s.Goal, s.Edit),
+        ("/appointments", "appointment", s.Appointment, s.AppointmentEdit),
         ("/schedules", "schedule", s.Schedule, s.ScheduleEdit),
         ("/triggers", "trigger", s.Trigger, s.Toggle),
         ("/memory", "memory", s.Memory, s.MemoryEdit),
@@ -307,6 +320,10 @@ def create_app(
         register(route, op, schema)
         if patch:
             register(route, "edit" if op == "create" else op, patch, True)
+
+    @app.delete("/appointments/{id}")
+    async def delete_appointment(id: str, version: int, k: str = key):
+        return r.command(k, "delete_appointment", id=id, version=version)
 
     @app.post("/goals/{id}/{action}")
     async def control(id: str, action: str, k: str = key):
@@ -335,7 +352,9 @@ def create_app(
         return r.command(k, "answer", id=id, answer=body.answer)
 
     @app.get("/events")
-    async def events(after: int = 0, last_event_id: int | None = Header(None)):
+    async def events(
+        request: Request, after: int = 0, last_event_id: int | None = Header(None)
+    ):
         async def feed():
             cursor = last_event_id if last_event_id is not None else after
             high = r.db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
@@ -343,7 +362,7 @@ def create_app(
                 cursor = high
                 yield stream(r.snapshot(), "snapshot", cursor)
             idle = 0
-            while True:
+            while request.scope.get("session_valid", lambda: True)():
                 items = r.events(cursor)
                 for item in items:
                     cursor = item["seq"]
@@ -359,7 +378,7 @@ def create_app(
         )
 
     @app.post("/chat")
-    async def chat(body: s.Chat, k: str = key):
+    async def chat(request: Request, body: s.Chat, k: str = key):
         lock = locks.setdefault(body.session, asyncio.Lock())
 
         async def respond():
@@ -415,7 +434,8 @@ def create_app(
                         )
                         async for part in response:
                             require(
-                                r.context_version(body.goal) == version
+                                request.scope.get("session_valid", lambda: True)()
+                                and r.context_version(body.goal) == version
                                 and encode(grants()) == scope,
                                 "上下文已变化，请重试",
                             )
@@ -437,4 +457,4 @@ def create_app(
     return app
 
 
-app = create_app()
+app = portal(create_app)

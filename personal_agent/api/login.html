@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>登录 · Personal Assistant</title>
+  <link rel="stylesheet" href="/web/app.css">
+  <script type="module" src="/web/login.js"></script>
+</head>
+<body class="authPage">
+  <main class="authBox">
+    <div class="authName">Personal Assistant</div>
+    <svg id="art" viewBox="0 0 480 100" aria-hidden="true"></svg>
+    <h1 id="headline">登录个人空间</h1>
+    <form id="accountForm">
+      <label>用户名<input id="username" name="username" required autocomplete="username" pattern="[a-zA-Z0-9_]{3,32}" title="3 至 32 位字母、数字或下划线" maxlength="32" placeholder="输入用户名"></label>
+      <label>密码<input id="password" name="password" type="password" required autocomplete="current-password" maxlength="256" placeholder="输入密码"></label>
+      <label id="inviteField" hidden>一次性邀请码<input id="invite" name="invite" autocomplete="off" maxlength="128" placeholder="由管理员提供"></label>
+      <p role="alert" id="issue"></p>
+      <button id="loginButton" class="primary">登录</button>
+      <button type="button" id="changeMode">使用邀请码注册</button>
+    </form>
+  </main>
+</body>
+</html>

@@ -864,3 +864,66 @@ button.switch { flex: none; width: 38px; height: 23px; background: var(--dim);
   .serviceList article { gap: 8px; }
   .serviceText small { display: block; margin: 1px 0; }
 }
+
+.authPage {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  height: auto;
+  overflow: auto;
+  padding: 24px;
+  background: radial-gradient(ellipse at top,var(--tint),var(--paper) 70%);
+}
+.authBox {
+  width: min(390px,calc(100vw - 40px));
+  background: var(--paper);
+  border-radius: 24px;
+  padding: 30px;
+  border: 1px solid var(--edge);
+  box-shadow: var(--shadow);
+}
+.authName { text-align:center; font-size:15px; font-weight:600; }
+.authBox #art { width:100%; margin:18px 0 6px; }
+.authBox h1 { font-size:24px; margin:8px 0; }
+.authBox label { display:grid; gap:6px; margin:14px 0; font-size:13px; }
+.authBox input { font-size:16px; padding:12px; }
+.authBox button { width:100%; margin-top:12px; }
+.authBox button.primary { padding:12px; }
+#changeMode, #inviteButton { color:var(--accent); }
+#accountName { display:block; max-width:106px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#accountPanel, .calBar { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+#accountPanel { margin-top:14px; padding:12px 14px; }
+#accountPanel strong { overflow-wrap:anywhere; margin-right:auto; }
+.calBar h3 { margin-right:auto; font-size:19px; }
+.calBar { margin:16px 0 12px; }
+.calBar button { padding:7px; color:var(--soft); }
+#nextMonth svg { transform:rotate(180deg); }
+.week,#days { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); }
+.week { text-align:center; color:var(--soft); padding:8px 0; font-size:13px; }
+#days { background:var(--edge); gap:1px; border:1px solid var(--edge); border-radius:16px; overflow:hidden; }
+#days button {
+  height:72px; padding:7px; flex-direction:column; align-items:flex-start; justify-content:flex-start;
+  gap:3px; background:var(--paper); border-radius:0; position:relative;
+}
+#days button.otherMonth { color:var(--dim); background:var(--side); }
+#days button:hover { background:var(--hover); }
+#days button[aria-pressed="true"] { background:var(--tint); box-shadow:inset 0 0 0 2px var(--accent); }
+#days span { width:25px; line-height:25px; border-radius:50%; }
+#days .today span { background:var(--ink); color:var(--paper); }
+#days small { font-size:12px; max-width:100%; text-overflow:ellipsis; overflow:hidden; color:var(--accent); }
+#days i { position:absolute; top:8px; right:8px; font-size:11px; color:var(--accent); font-style:normal; }
+#chosenDate { margin:28px 0 15px; }
+#agenda article { padding:14px 0; }
+#agenda article p { white-space:pre-wrap; }
+.eventTime { color:var(--accent); font-size:13px; margin-bottom:4px; }
+#agenda .actions { margin-top:6px; }
+#fields textarea { border:1px solid var(--edge); border-radius:10px; padding:10px; resize:vertical; }
+#fields label.remindLine { display:flex; align-items:center; }
+#fields input[type=checkbox] { width:16px; height:16px; accent-color:var(--accent); }
+@media(max-width:600px){
+  #days button { height:50px; align-items:center; padding:5px 1px; }
+  #days small { width:5px; height:5px; border-radius:50%; background:var(--accent); font-size:0; }
+  #days i { display:none; }
+  .calBar h3 { font-size:16px; }
+  #accountPanel strong { flex-basis:100%; }
+}

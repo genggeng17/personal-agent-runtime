@@ -1,4 +1,15 @@
 import { icon, draw } from "./art.js";
+import { setupCalendar } from "./calendar.js";
+const signed = await fetch("/auth/me");
+if (!signed.ok) { location.replace("/"); throw Error("请登录"); }
+const account = await signed.json();
+if (sessionStorage.accountId !== account.id) {
+  sessionStorage.removeItem("studySession");
+  sessionStorage.removeItem("studyGoal");
+  sessionStorage.accountId = account.id;
+}
+window.addEventListener("storage",e=>{ if(e.key==="accountChange") location.replace("/"); });
+window.addEventListener("pageshow",e=>{ if(e.persisted) location.reload(); });
 draw();
 const $ = (id) => document.getElementById(id);
 const esc = (x) =>
@@ -33,6 +44,7 @@ let data,
   historyVersion = 0;
 const pages = {
   goals: ["Goals", "target"],
+  calendar: ["日历", "calendar"],
   schedules: ["固定计划", "calendar"],
   settings: ["设置", "settings"],
   inbox: ["收件箱", "inbox"],
@@ -70,18 +82,20 @@ function request(body, method = "POST") {
     headers: {
       "Content-Type": "application/json",
       "Idempotency-Key": crypto.randomUUID(),
+      "X-Agent-Client":"web", "X-Account":account.id,
     },
     body: JSON.stringify(body),
   };
 }
 async function api(path, body, method) {
-  const options = body === undefined ? {} : request(body, method);
+  const options = body === undefined ? {headers:{"X-Account":account.id}} : request(body, method);
   let res;
   try {
     res = await fetch(path, options);
   } catch {
     res = await fetch(path, options);
   }
+  if(res.status===401) location.replace("/");
   const result = await res.json();
   if (!res.ok)
     throw Error(
@@ -125,6 +139,7 @@ function renderNav() {
   const count = data?.question.filter((q) => q.status === "open").length || 0;
   $("bell").classList.toggle("unread", count > 0);
   $("return").hidden = page === "chat";
+  document.querySelector('nav [data-page="calendar"]').classList.toggle("active", page==="calendar");
   const goals = document.querySelector('nav [data-page="goals"]');
   goals.classList.toggle("active", page === "goals");
   if (page === "goals") goals.setAttribute("aria-current", "page");
@@ -566,6 +581,7 @@ function render() {
     empty("calendar", "暂无固定计划", "按指定时间接收一次性或重复提醒。"),
   );
   renderConnections();
+  renderCalendar(data);
   $("letters").innerHTML =
     list(
       data.question.filter((q) => q.status === "open"),
@@ -743,6 +759,9 @@ async function action(target) {
       }
       return;
     }
+    if (!account.admin && !item.ready) {
+      return modal(item.label, "<p>当前账号没有独立的连接配置。管理员的私人账号和设备仅限本人使用。</p>");
+    }
     if (!item.enabled && !item.ready) {
       return modal("连接 " + item.label, "<p>" + services[item.id][2] + "</p>");
     }
@@ -822,6 +841,28 @@ document.addEventListener("click", (e) => {
   );
   if (button) action(button).catch(error);
 });
+const renderCalendar=setupCalendar({api,modal,esc,btn});
+$("accountName").textContent=account.username;
+$("accountLabel").textContent=account.username + (account.admin ? " · 管理员" : " · 成员");
+$("inviteButton").hidden=!account.admin;
+$("inviteButton").onclick=async()=>{
+  try {
+    const invitation=await api("/auth/invites",{});
+    modal("邀请新成员",'<p>此码仅可使用一次，24 小时内有效。注册后拥有独立空间。</p><label>邀请码<input id="inviteCode" readonly value="'+esc(invitation.code)+'"></label><button type="button" id="copyInvitation">复制邀请码</button>');
+    $("copyInvitation").onclick=async()=>{
+      $("inviteCode").select();
+      try { await navigator.clipboard.writeText(invitation.code); toast("邀请码已复制"); }
+      catch { toast("邀请码已选中，请手动复制"); }
+    };
+  } catch(e) { error(e); }
+};
+$("logout").onclick=async()=>{
+  try {
+    await api("/auth/logout",{});
+    localStorage.setItem("accountChange",crypto.randomUUID());
+    location.replace("/");
+  } catch(e) { error(e); }
+};
 const events = new EventSource("/events");
 function reconnect() {
   clearTimeout(refreshTimer);
@@ -831,6 +872,7 @@ for (let type of ["change", "snapshot"])
   events.addEventListener(type, reconnect);
 events.onopen = reconnect;
 events.onerror = () => {
+  api("/auth/me").catch(()=>{});
   $("mode").textContent = "正在重连…";
   $("mode").classList.remove("online");
 };

@@ -12,7 +12,7 @@ Environment=PYTHONDONTWRITEBYTECODE=1
 StateDirectory=personal-agent
 StateDirectoryMode=0700
 UMask=0077
-ExecStart=/opt/personal-agent/app/.venv/bin/uvicorn personal_agent.api.app:app --host 127.0.0.1 --port 8765 --ws-max-size 131072 --no-access-log
+ExecStart=/opt/personal-agent/app/.venv/bin/uvicorn personal_agent.api.app:app --host 127.0.0.1 --port 8765 --ws-max-size 131072 --no-access-log --timeout-graceful-shutdown 10
 Restart=on-failure
 RestartSec=5
 ProtectSystem=strict

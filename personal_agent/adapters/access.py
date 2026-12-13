@@ -22,7 +22,8 @@ def fingerprint(*values):
 
 
 class Access:
-    def __init__(self, runtime, devices, papers):
+    def __init__(self, runtime, devices, papers, owner=True):
+        self.owner = owner
         self.runtime = runtime
         self.devices = devices
         self.papers = papers
@@ -61,7 +62,7 @@ class Access:
         add("arxiv", "arXiv", "web", True, "public")
         add("web", "网页搜索", "web", True, "public")
         add("github", "GitHub 公开搜索", "web", True, "public")
-        token = os.getenv("AGENT_GITHUB_TOKEN")
+        token = os.getenv("AGENT_GITHUB_TOKEN") if self.owner else None
         add(
             "personal_github",
             "GitHub 个人账号",
@@ -73,8 +74,10 @@ class Access:
             "mail",
             "IMAP 邮箱",
             "mail",
-            mailbox_ready(),
-            fingerprint(os.getenv("IMAP_HOST"), os.getenv("IMAP_USER")),
+            self.owner and mailbox_ready(),
+            fingerprint(os.getenv("IMAP_HOST"), os.getenv("IMAP_USER"))
+            if self.owner
+            else "",
         )
         add("files", "共享目录", "device", bool(d.ws and d.root), d.root)
         for key, (label, names) in MCP_SERVICES.items():

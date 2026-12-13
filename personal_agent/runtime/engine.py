@@ -159,6 +159,15 @@ class Runtime(Control):
                 t = self.get("task", q["task"])
                 t.update(status="done", answer="未及时答复，采用原授权范围")
                 self.put("task", t, "DefaultUsed")
+        for item in self.rows("appointment", status="pending"):
+            if item["start"] <= now:
+                self.put(
+                    "notice",
+                    dict(appointment=item["id"], text=item["title"], at=item["start"]),
+                    "Reminder",
+                )
+                item["status"] = "sent"
+                self.put("appointment", item, "AppointmentReminded")
         for s in self.rows("schedule"):
             if s["enabled"] and s["at"] <= now:
                 interval = s["interval"]

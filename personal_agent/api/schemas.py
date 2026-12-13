@@ -102,3 +102,15 @@ class Chat(Input):
     session: Text
     message: Text
     goal: Text | None = None
+
+
+class Appointment(Input):
+    title: Annotated[str, StringConstraints(min_length=1, max_length=100)]
+    start: int = Field(ge=0, lt=32503680000)
+    end: int = Field(ge=0, lt=32503680000)
+    notes: str = Field(default="", max_length=1000)
+    remind: bool = False
+
+
+class AppointmentEdit(Appointment):
+    version: int

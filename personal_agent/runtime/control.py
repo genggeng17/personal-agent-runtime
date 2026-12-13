@@ -187,6 +187,31 @@ class Control(Store):
                     self.put("goal", g, "GoalUpdated")
                     self.enqueue(g, op)
             return perm
+        if op in ("appointment", "delete_appointment"):
+            old = self.get("appointment", id) if id else None
+            if old:
+                require(old["version"] == version, "日程已变更，请刷新")
+            if op == "delete_appointment":
+                require(old)
+                self.db.execute(
+                    "DELETE FROM records WHERE kind='appointment' AND id=?", (id,)
+                )
+                self.emit("AppointmentDeleted", id)
+                return dict(id=id, deleted=True)
+            require(p["end"] > p["start"], "结束时间须晚于开始时间")
+            unchanged = (
+                old and old["start"] == p["start"] and old["remind"] == p["remind"]
+            )
+            status = (
+                old["status"]
+                if unchanged
+                else ("pending" if p["remind"] and p["start"] > now else "silent")
+            )
+            return self.put(
+                "appointment",
+                dict(id=id or uid(), version=(version or 0) + 1, status=status, **p),
+                "AppointmentChanged",
+            )
         if op in ("schedule", "trigger", "memory"):
             if id:
                 old = self.get(op, id)
