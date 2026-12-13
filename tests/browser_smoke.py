@@ -101,6 +101,25 @@ uvicorn.run("personal_agent.api.app:app",host="127.0.0.1",port=int(sys.argv[1]),
             other.click("#more")
             other.click('#options [data-page="settings"]')
             expect(other.locator("#inviteButton")).to_be_hidden()
+            other.click('[data-do="bind"][data-id="mail"]')
+            other.fill('input[name="user"]', "mock@qq.com")
+            other.fill('input[name="secret"]', "mock-code")
+            other.click("#probe")
+            expect(other.locator("#probeResult")).to_contain_text("连接成功")
+            other.click("#save")
+            expect(other.locator('[data-do="grant"][data-id="mail"]')).to_have_text(
+                "撤销授权"
+            )
+            other.click('[data-do="grant"][data-id="mail"]')
+            other.click("#save")
+            expect(other.locator('[data-do="grant"][data-id="mail"]')).to_have_text(
+                "授权"
+            )
+            other.click('[data-do="unbind"][data-id="mail"]')
+            other.click("#save")
+            expect(other.locator('[data-do="bind"][data-id="mail"]')).to_have_text(
+                "绑定"
+            )
             other.click("#logout")
             expect(other.locator("#loginButton")).to_be_visible()
             other.close()

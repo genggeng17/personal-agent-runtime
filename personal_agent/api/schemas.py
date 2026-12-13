@@ -94,6 +94,8 @@ class Listener(Input):
     version: int
     grant: int
     summarize: bool = False
+    review: bool = False
+    bodies: bool = False
 
 
 class Grant(Input):
@@ -121,3 +123,17 @@ class Appointment(Input):
 
 class AppointmentEdit(Appointment):
     version: int
+
+
+class Binding(Input):
+    op: Literal["bind", "test", "retest", "unbind"]
+    version: int
+    user: str = Field(default="", max_length=254)
+    secret: str = Field(default="", max_length=500, repr=False)
+
+
+class Decision(Input):
+    action: Literal["accept", "dismiss", "complete"]
+    index: int = Field(ge=0, lt=5)
+    appointment: str | None = None
+    version: int | None = None

@@ -10,6 +10,7 @@ dependencies = [
     "defusedxml>=0.7",
     "websockets>=15",
     "mcp>=1.12,<2",
+    "cryptography>=43",
 ]
 
 [dependency-groups]

@@ -91,6 +91,13 @@ class Mailbox:
         """按正整数 UID 读取收件箱邮件，正文可能截断。"""
         return await self.call(uid=uid) if uid > 0 else "无效 UID"
 
+    def batch_body(self, external_id):
+        epoch, key = external_id.split(":")
+        with self.open() as client:
+            if int(client.response("UIDVALIDITY")[1][0]) != int(epoch):
+                raise CursorReset
+            return self.fetch(client, key.encode(), True)["body"][:3000]
+
     def poll(self, cursor):
         with self.open() as client:
             # Bound the scan to the snapshot taken at SELECT. Never use N:* when

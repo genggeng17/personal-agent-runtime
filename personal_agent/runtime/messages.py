@@ -2,6 +2,8 @@
 
 import asyncio
 import logging
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from ..adapters.connector import CursorReset
 from .store import atomic, require, uid
@@ -69,6 +71,8 @@ class MessageQueue:
             last=s.get("last"),
             error=s.get("error"),
             summarize=s.get("summarize", False),
+            review=s.get("review", False),
+            bodies=s.get("bodies", False),
         )
 
     @atomic
@@ -81,7 +85,11 @@ class MessageQueue:
             "ListenerStopped",
         )
 
-    async def configure(self, key, enabled, version, grant, summarize=False):
+    async def configure(
+        self, key, enabled, version, grant, summarize=False, review=False, bodies=False
+    ):
+        require(not bodies or review, "读取正文需要开启审议")
+        require(not review or (key == "mail" and not summarize), "请选择一种处理方式")
         source = self.source(key)
         require(source, "此连接不支持消息触发")
         item = self.access.catalog()[key]
@@ -99,11 +107,11 @@ class MessageQueue:
                 page = await source.sync(None)
         except Exception:
             require(False, "初始化失败，请检查服务配置与授权")
-        self.start(key, item, version, page.cursor, summarize)
+        self.start(key, item, version, page.cursor, summarize, review, bodies)
         return self.status(key)
 
     @atomic
-    def start(self, key, grant, version, cursor, summarize):
+    def start(self, key, grant, version, cursor, summarize, review, bodies):
         require(
             self.current(key)["version"] == version
             and grant == self.access.catalog()[key],
@@ -123,6 +131,8 @@ class MessageQueue:
                 next=now + POLL,
                 failures=0,
                 summarize=summarize,
+                review=review,
+                bodies=bodies,
             ),
             "ListenerStarted",
         )
@@ -217,7 +227,7 @@ class MessageQueue:
         return s["version"], batch, [dict(sender=row[1], title=row[2]) for row in rows]
 
     @atomic
-    def finish(self, key, version, batch, text):
+    def finish(self, key, version, batch, text, actions=None, important=False):
         item = self.current(key)
         if version != item["version"] or not self.permitted(item):
             return False
@@ -236,12 +246,108 @@ class MessageQueue:
                 source=key,
                 count=count,
                 at=self.r.now(),
-                text=f"{self.access.catalog()[key]['label']} · {count} 条新消息",
+                actions=actions or [],
+                text=("重要 · " if important else "")
+                + f"{self.access.catalog()[key]['label']} · {count} 条新消息",
                 detail=text[:13000],
             ),
             "MessageDigest",
         )
         return True
+
+    @atomic
+    def decide(self, id, index, action, appointment=None, version=None):
+        notice = self.r.get("notice", id)
+        require(0 <= index < len(notice.get("actions", [])))
+        item = notice["actions"][index]
+        kind = item["kind"]
+        if action == "complete":
+            require(kind == "todo" and item["status"] == "accepted")
+            item["status"] = "done"
+        else:
+            require(item["status"] == "pending", "此建议已处理")
+            if action == "dismiss":
+                item["status"] = "dismissed"
+            else:
+                require(action == "accept")
+                if kind != "todo":
+                    require(item["start"] > self.r.now(), "建议时间已过")
+                if kind == "reminder":
+                    self.r.apply(
+                        "schedule", text=item["title"], at=item["start"], interval=0
+                    )
+                elif kind == "appointment":
+                    old = (
+                        self.r.get("appointment", appointment) if appointment else None
+                    )
+                    self.r.apply(
+                        "appointment",
+                        id=appointment,
+                        version=version if old else None,
+                        title=item["title"],
+                        start=item["start"],
+                        end=item["end"],
+                        notes=old["notes"] if old else "",
+                        remind=old["remind"] if old else False,
+                    )
+                item["status"] = "accepted"
+        return self.r.put("notice", notice, "MailDecision")
+
+    async def review_batch(self, model, key, version, batch, messages):
+        def check():
+            state = self.current(key)
+            require(state["version"] == version and self.permitted(state))
+            return state
+
+        ctx = dict(
+            now=datetime.fromtimestamp(
+                self.r.now(), ZoneInfo("Asia/Shanghai")
+            ).isoformat(),
+            goals=[
+                (g["topic"], g.get("scope"))
+                for g in self.r.rows("goal", status="active", limit=10)
+            ],
+            preferences=[m["text"] for m in self.r.memories(None)[:10]],
+            messages=messages,
+            allow_read=check()["bodies"],
+        )
+        plan = await model.review_mail(ctx)
+        if ctx["allow_read"] and plan.read:
+            ids = self.db.execute(
+                "SELECT external_id FROM incoming WHERE source=? AND batch=? ORDER BY rowid",
+                (key, batch),
+            ).fetchall()
+            for i in dict.fromkeys(plan.read):
+                check()
+                if 0 <= i < len(ids):
+                    messages[i]["body"] = await asyncio.to_thread(
+                        self.source(key).batch_body, ids[i][0]
+                    )
+            check()
+            ctx["allow_read"] = False
+            plan = await model.review_mail(ctx)
+        check()
+        actions = []
+        for a in plan.actions:
+            if a.index >= len(messages):
+                continue
+            start = int(a.start.timestamp()) if a.start else 0
+            end = int(a.end.timestamp()) if a.end else 0
+            if a.kind != "todo" and not self.r.now() < start < 32503680000:
+                continue
+            if a.kind == "appointment" and not start < end < 32503680000:
+                continue
+            actions.append(
+                dict(
+                    kind=a.kind,
+                    title=a.title,
+                    start=start,
+                    end=end,
+                    status="pending",
+                    index=a.index,
+                )
+            )
+        return plan.summary, actions, plan.important
 
     async def process(self, key, model):
         work = self.claim(key)
@@ -252,7 +358,17 @@ class MessageQueue:
             f"{m['sender'] or '未知发件人'} · {m['title'] or '无主题'}"
             for m in messages
         )
-        if self.current(key)["summarize"]:
+        actions, important = [], False
+        if self.current(key).get("review"):
+            try:
+                async with asyncio.timeout(90):
+                    summary, actions, important = await self.review_batch(
+                        model, key, version, batch, messages
+                    )
+                    text = summary + "\n\n" + text
+            except Exception:
+                text = "审议未完成，仅显示邮件列表。\n" + text
+        elif self.current(key)["summarize"]:
             try:
                 async with asyncio.timeout(35):
                     summary = await model.summarize_messages(messages)
@@ -260,7 +376,7 @@ class MessageQueue:
                     text = summary[:1200] + "\n\n" + text
             except Exception:
                 log.warning("Message digest fallback: %s", key)
-        self.finish(key, version, batch, text)
+        self.finish(key, version, batch, text, actions, important)
 
     async def run(self, model):
         async def loop(key, polling):
@@ -277,7 +393,7 @@ class MessageQueue:
 
         async with asyncio.TaskGroup() as group:
             for key, connector in self.access.connectors.items():
-                if connector.events:
+                if key == "mail" or connector.events:
                     group.create_task(loop(key, True))
                     group.create_task(loop(key, False))
             await asyncio.Event().wait()

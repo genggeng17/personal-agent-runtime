@@ -7,6 +7,7 @@ from pathlib import Path
 from weakref import WeakValueDictionary
 
 from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -173,12 +174,7 @@ def create_app(
         )
         app.state.runner = runner
         queue = app.state.access.messages
-        listener = (
-            asyncio.create_task(queue.run(agent))
-            if background
-            and any(c.events for c in app.state.access.connectors.values())
-            else None
-        )
+        listener = asyncio.create_task(queue.run(agent)) if background else None
         try:
             yield
         finally:
@@ -347,6 +343,30 @@ def create_app(
         if action not in ("pause", "resume", "cancel", "review"):
             raise HTTPException(404)
         return r.command(k, action, id=id)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_input(request, exc):
+        # FastAPI default errors include the input, which can contain credentials.
+        return JSONResponse({"detail": "请检查输入格式"}, 422)
+
+    @app.post("/connections/{id}/credentials")
+    async def configure(id: str, body: s.Binding, request: Request, k: str = key):
+        if request.url.scheme != "https" and request.url.hostname not in (
+            "testserver",
+            "127.0.0.1",
+            "localhost",
+            "::1",
+        ):
+            raise HTTPException(403, "绑定凭据需要 HTTPS")
+        return await app.state.access.configure(
+            id,
+            valid=request.scope.get("session_valid", lambda: True),
+            **body.model_dump(),
+        )
+
+    @app.post("/notices/{id}/decision")
+    async def decision(id: str, body: s.Decision, k: str = key):
+        return app.state.access.messages.decide(id, **body.model_dump())
 
     @app.patch("/connections/{id}/listener")
     async def listen(id: str, body: s.Listener, k: str = key):

@@ -51,21 +51,17 @@ async def github_search(query: str) -> str:
         return "GitHub 检索不可用"
 
 
-async def personal_repos() -> str:
-    """列出当前 GitHub 账号可见、最近更新的 30 个仓库的名称、链接和可见性。"""
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.get(
-                "https://api.github.com/user/repos",
-                headers={"Authorization": "Bearer " + os.environ["AGENT_GITHUB_TOKEN"]},
-                params={"sort": "updated", "per_page": 30},
-            )
-            response.raise_for_status()
-            return json.dumps(
-                [(x["full_name"], x["html_url"], x["private"]) for x in response.json()]
-            )[:8000]
-    except Exception:
-        return "GitHub 账号读取失败，请检查令牌与仓库权限"
+async def list_repos(token):
+    async with httpx.AsyncClient(timeout=10) as client:
+        response = await client.get(
+            "https://api.github.com/user/repos",
+            headers={"Authorization": "Bearer " + token},
+            params={"sort": "updated", "per_page": 30},
+        )
+        response.raise_for_status()
+        return json.dumps(
+            [(x["full_name"], x["html_url"], x["private"]) for x in response.json()]
+        )[:8000]
 
 
 class Devices:
