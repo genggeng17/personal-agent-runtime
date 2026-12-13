@@ -87,3 +87,68 @@ def test_slow_source_is_cancelled_without_checkpoint(tail, monkeypatch):
     assert saved["status"] == "retry" and not saved["done"]
     assert saved["error"] == "arxiv: TimeoutError"
     assert len(r.rows("stage")) == 1
+
+
+def test_cutoff_waits_for_failed_older_read(tmp_path):
+    now = [1000]
+    r = Runtime(tmp_path / "test.sqlite", lambda: now[0])
+    g = r.command("g", "create", topic="MoE", sources=["arxiv"], due=1095)
+    r.decide(r.review()[0], dict(search=True, delay=300))
+    t = r.claim()
+    now[0] = 1035
+    r.tick()
+    r.decide(r.review()[0], dict(search=False, delay=300))
+    for i in range(3):
+        r.finish(t, "arxiv: ReadTimeout")
+        if i < 2:
+            now[0] = r.get("task", t["id"])["ready"]
+            t = r.claim()
+    b, ctx = r.review()
+    assert ctx["reasons"][0]["reason"] == "catch_up"
+    r.decide(b, None)
+    new = r.claim()
+    assert new["start"] == g["cursors"] and new["end"] == 1035
+    assert r.checkpoint(new, "arxiv", [])
+    r.finish(new)
+    now[0] = 1095
+    r.tick()
+    assert r.rows("report")[0]["success"]
+    r.close()
+
+
+def test_rate_limit_shared_by_chat_and_worker(monkeypatch, tail):
+    import httpx
+
+    from personal_agent.adapters.papers import Papers
+
+    r, clock, _ = tail
+    calls = []
+
+    async def limited(self, url, params):
+        calls.append(url)
+        return httpx.Response(429, headers={"Retry-After": "12"})
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", limited)
+    source = Papers()
+    t = r.claim()
+    asyncio.run(Service(r, Stub(), source).work(t))
+    saved = r.get("task", t["id"])
+    assert saved["status"] == "retry" and saved["ready"] >= clock[0] + 12
+    assert "限流" in asyncio.run(source.arxiv_search("test"))
+    assert len(calls) == 1
+    r.close()
+
+
+def test_no_retry_during_cooldown_beyond_deadline(tail):
+    from personal_agent.adapters.papers import cooldown
+
+    r, clock, _ = tail
+    t = r.claim()
+    assert cooldown(None) == 60
+    r.finish(t, "arxiv: RateLimited", retry_at=clock[0] + 60)
+    assert r.get("task", t["id"])["status"] == "failed"
+    assert not r.claim()
+    clock[0] = 1094
+    r.tick()
+    assert r.rows("report")[0]["gaps"] == {"arxiv": [1000, 1034]}
+    r.close()

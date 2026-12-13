@@ -1,6 +1,7 @@
 import asyncio
 import logging
 
+from ..adapters.papers import RateLimited
 from .engine import read_budget
 from .store import Conflict
 
@@ -19,6 +20,7 @@ class Service:
         try:
             async with asyncio.timeout(90):
                 errors = []
+                retry_at = 0
                 for src in t["sources"]:
                     if src in t["done"]:
                         continue
@@ -38,13 +40,17 @@ class Service:
                                     req, papers[offset : offset + 40]
                                 )
                             )
+                    except RateLimited as exc:
+                        retry_at = max(retry_at, r.now() + exc.retry_after + 1)
+                        errors.append(f"{src}: RateLimited")
+                        continue
                     except Exception as exc:
                         errors.append(f"{src}: {type(exc).__name__}")
                         continue
                     if not r.checkpoint(t, src, selected, complete):
                         return
                     r.fault("saved:" + src)
-            r.finish(t, ", ".join(errors) or None)
+            r.finish(t, ", ".join(errors) or None, retry_at=retry_at)
         except Conflict:
             r.finish(t, "授权或状态改变")
         except Exception as e:

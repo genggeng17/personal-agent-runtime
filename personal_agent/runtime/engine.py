@@ -500,7 +500,7 @@ class Runtime(Control):
         self.put("attempt", a)
 
     @atomic
-    def finish(self, t, error=None):
+    def finish(self, t, error=None, *, retry_at=0):
         if not self.valid(t):
             self.emit("LateReceipt", t["id"], attempt=t["attempt"])
             return
@@ -508,7 +508,7 @@ class Runtime(Control):
         g = self.get("goal", t["goal"])
         if error:
             now = self.now()
-            delay = retry_delay(t, t["period"] - now)
+            delay = max(retry_delay(t, t["period"] - now), retry_at - now)
             can_retry = (
                 t["tries"] < 3 and g["remaining"] and now + delay < t["period"] - 1
             )
@@ -522,8 +522,21 @@ class Runtime(Control):
             t.update(status="done", error=None)
         self.finish_attempt(t, t["status"])
         self.put("task", t, "TaskUpdated")
-        if t["kind"] == "search" and t["status"] == "done" and g.pop("catch_up", False):
+        # A cutoff review may have waited for an older read. A failed read
+        # must release it too, starting at the last committed cursor.
+        if (
+            t["kind"] == "search"
+            and t["status"] in ("done", "failed")
+            and g.pop("catch_up", False)
+        ):
             self.put("goal", g)
-            self.enqueue(g, "catch_up")
+            if not error or (
+                t["end"] < g["due"] - 60 and max(self.now(), retry_at) < g["due"] - 2
+            ):
+                self.enqueue(g, "catch_up", max(0, retry_at - self.now()))
+                return
         if t["status"] == "failed" or t["kind"] == "clarify":
-            self.enqueue(g, "gap" if error else "answer", 60 if error else 0)
+            if not error:
+                self.enqueue(g, "answer")
+            elif max(self.now() + 60, retry_at) < g["due"]:
+                self.enqueue(g, "gap", max(60, retry_at - self.now()))

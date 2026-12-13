@@ -1,10 +1,12 @@
 """Read-only sources. Windows are half-open UTC seconds."""
 
 import asyncio
+import math
 import re
 import time
 import unicodedata
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 
 import httpx
 from defusedxml import ElementTree
@@ -45,11 +47,31 @@ def title_key(text):
     return " ".join(re.sub(r"[-‐‑–—:.,;?!“”]+", " ", text).split())
 
 
+class RateLimited(Exception):
+    def __init__(self, seconds):
+        self.retry_after = max(1, math.ceil(seconds))
+        super().__init__(f"arXiv 限流，至少等待 {self.retry_after} 秒")
+
+
+def cooldown(header):
+    if header:
+        try:
+            if header.isdecimal():
+                return max(3, int(header))
+            return max(
+                3, math.ceil(parsedate_to_datetime(header).timestamp() - time.time())
+            )
+        except (ValueError, TypeError, OverflowError):
+            pass
+    return 60
+
+
 class Papers:
     def __init__(self, fixtures=()):
         self.fixtures = fixtures
         self.lock = asyncio.Lock()
         self.last = 0
+        self.blocked_until = 0
 
     async def arxiv_search(
         self, query: str, days: int = 90, title: bool = False, candidate_id: str = ""
@@ -89,16 +111,27 @@ class Papers:
                 )
                 or "没有匹配的论文"
             )
+        except RateLimited as exc:
+            return str(exc)
         except Exception:
             return "arXiv 查询失败"
 
     async def _get(self, client, params, allowed):
         async with self.lock:
+            wait = self.blocked_until - time.monotonic()
+            if wait > 0:
+                raise RateLimited(wait)
             await asyncio.sleep(max(0, 3 + self.last - time.monotonic()))
             if not allowed():
                 raise PermissionError
             self.last = time.monotonic()
             res = await client.get("https://export.arxiv.org/api/query", params=params)
+            if res.status_code == 429 or (
+                res.status_code == 503 and "Retry-After" in res.headers
+            ):
+                seconds = cooldown(res.headers.get("Retry-After"))
+                self.blocked_until = time.monotonic() + seconds
+                raise RateLimited(seconds)
             res.raise_for_status()
             return res.content
 
