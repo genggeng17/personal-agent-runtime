@@ -94,3 +94,73 @@ def test_historical_title_uses_all_years(monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, "get", get)
     answer = asyncio.run(Papers().arxiv_search("Attention Is All You Need", title=True))
     assert "2017-06-12" in answer and "1706.03762" in answer
+
+
+def test_title_paginates_past_derivatives(monkeypatch):
+    from personal_agent.adapters.papers import Papers
+
+    calls = []
+
+    async def get(self, client, params, allowed):
+        assert params["sortBy"] == "relevance"
+        calls.append(params["start"])
+        if params["start"] == 0:
+            return feed(["A Paper on AI (extended)"] * 40, total=41)
+        return feed(["A Paper: ON AI"], total=41)
+
+    monkeypatch.setattr(Papers, "_get", get)
+    result = asyncio.run(Papers().arxiv_search("A Paper on AI", title=True))
+    assert calls == [0, 40] and "extended" not in result and "A Paper: ON AI" in result
+
+
+def feed(titles, total=1):
+    entries = "".join(
+        f"<entry><title>{title}</title><published>2020-01-01T00:00:00Z</published><id>http://arxiv.org/abs/2001.00001v1</id></entry>"
+        for title in titles
+    )
+    return f"<feed><totalResults>{total}</totalResults>{entries}</feed>".encode()
+
+
+@pytest.mark.parametrize("outcome", ["match", "wrong_title", "wrong_id", "timeout"])
+def test_candidate_is_only_a_hint(monkeypatch, outcome):
+    import httpx
+
+    from personal_agent.adapters.papers import Papers
+
+    calls = []
+
+    async def get(self, client, params, allowed):
+        calls.append(params)
+        if "id_list" in params:
+            if outcome == "timeout":
+                raise httpx.ReadTimeout("timeout")
+            return feed(["Wrong" if outcome == "wrong_title" else "Original"])
+        return feed(["Original Revisited"])
+
+    monkeypatch.setattr(Papers, "_get", get)
+    candidate = "2001.00002" if outcome == "wrong_id" else "2001.00001"
+    answer = asyncio.run(
+        Papers().arxiv_search("Original", title=True, candidate_id=candidate)
+    )
+    assert calls[0] == {"id_list": candidate}
+    if outcome == "match":
+        assert len(calls) == 1 and "2001.00001v1" in answer
+    else:
+        assert len(calls) == 2 and answer == "没有完全匹配的标题"
+
+
+def test_bounded_title_lookup_and_latest_order(monkeypatch):
+    from personal_agent.adapters.papers import Papers
+
+    calls = []
+
+    async def get(self, client, params, allowed):
+        calls.append(params)
+        return feed(["Unrelated"] * 40, total=900)
+
+    monkeypatch.setattr(Papers, "_get", get)
+    papers = Papers()
+    result = asyncio.run(papers.arxiv_search("Original", title=True))
+    assert len(calls) == 3 and "未核实" in result
+    asyncio.run(papers.arxiv_search("AI"))
+    assert calls[-1]["sortBy"] == "submittedDate" and calls[-1]["max_results"] == 8
