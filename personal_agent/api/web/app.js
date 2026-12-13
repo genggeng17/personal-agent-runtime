@@ -1,3 +1,4 @@
+import { conversation } from "./conversation.js";
 import { icon, draw } from "./art.js";
 import { setupCalendar } from "./calendar.js";
 const signed = await fetch("/auth/me");
@@ -42,6 +43,7 @@ let data,
   refreshTimer,
   revision = 0,
   historyVersion = 0;
+const chatView = conversation(account.id);
 const pages = {
   goals: ["Goals", "target"],
   calendar: ["日历", "calendar"],
@@ -125,7 +127,16 @@ $("expand").onclick = () => {
     document.body.classList.add("menu");
 };
 $("scrim").onclick = () => document.body.classList.remove("menu");
+function toggleRecent(expand) {
+  $("recent").hidden = !expand;
+  $("toggleRecent").setAttribute("aria-expanded", String(expand));
+  if (!expand) $("search").hidden = true;
+  sessionStorage.recentCollapsed = expand ? "" : "1";
+}
+toggleRecent(!sessionStorage.recentCollapsed);
+$("toggleRecent").onclick = () => toggleRecent($("recent").hidden);
 $("find").onclick = () => {
+  toggleRecent(true);
   $("search").hidden = !$("search").hidden;
   $("search").value = "";
   renderNav();
@@ -186,6 +197,7 @@ function show(id) {
   page = id;
   for (let section of document.querySelectorAll("main>section"))
     section.hidden = section.id !== id;
+  chatView.syncAll();
   document.body.classList.remove("menu");
   renderNav();
 }
@@ -225,7 +237,7 @@ async function switchTo(s, g) {
   resize();
   linked();
   show("chat");
-  $("history").replaceChildren();
+  chatView.render([]);
   $("chat").classList.add("blank");
   await history();
   $("message").focus();
@@ -242,25 +254,10 @@ document.addEventListener("keydown", (e) => {
   }
   if (e.key === "Escape") document.body.classList.remove("menu");
 });
-function markdown(text) {
-  return text
-    .split("```")
-    .map((part, i) =>
-      i % 2
-        ? "<pre><code>" +
-          esc(part.replace(/^[a-zA-Z0-9+-]*\n/, "")) +
-          "</code></pre>"
-        : esc(part)
-            .replace(/^#{1,5} (.+)$/gm, "<strong>$1</strong>")
-            .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
-            .replace(/`([^`\n]+)`/g, "<code>$1</code>"),
-    )
-    .join("");
-}
 function bottom() {
   $("thread").scrollTop = $("thread").scrollHeight;
 }
-async function history() {
+async function history(follow = true) {
   const stamp = ++historyVersion;
   let result = await api(
     "/history?session=" +
@@ -269,22 +266,9 @@ async function history() {
   );
   if (stamp !== historyVersion) return;
   rows = result.reverse();
-  $("history").innerHTML = rows
-    .map(
-      (r, i) =>
-        '<div class="me">' +
-        esc(r.request.message) +
-        '</div><div class="reply">' +
-        markdown(r.reply) +
-        '</div><button class="copy" data-copy="' +
-        i +
-        '">' +
-        icon("copy") +
-        "复制</button>",
-    )
-    .join("");
+  chatView.render(rows);
   $("chat").classList.toggle("blank", !rows.length && !controller);
-  bottom();
+  if (follow) bottom();
 }
 function resize() {
   let m = $("message");
@@ -350,10 +334,12 @@ $("talk").onsubmit = async (e) => {
     controller = null;
     $("send").hidden = false;
     $("stop").hidden = true;
-    await Promise.all([history(), refresh()]).catch(error);
+    const thread = $("thread");
+    const follow = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 100;
+    await Promise.all([history(follow), refresh()]).catch(error);
     $("pending").hidden = true;
     resize();
-    bottom();
+    if (follow) bottom();
   }
 };
 const btn = (path, label, cls = "") =>

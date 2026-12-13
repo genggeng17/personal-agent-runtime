@@ -4,10 +4,11 @@ const stamp = d => [d.getFullYear(), pad(d.getMonth()+1), pad(d.getDate())].join
 const day = t => new Date(t*1000);
 const hour = t => day(t).toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit",hour12:false});
 const local = d => stamp(d) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes());
-let selected = new Date(), state;
+
 const today = () => new Date();
 
-export function setupCalendar({api,modal,esc,btn}) {
+export function setupCalendar({api,modal,esc,btn,readOnly=false,initialDate=new Date()}) {
+  let selected = initialDate, state;
   function edit(item) {
     const start = item ? day(item.start) : new Date(selected);
     if (!item) {
@@ -75,6 +76,7 @@ export function setupCalendar({api,modal,esc,btn}) {
     const key=e.target.closest("button")?.dataset.day;
     if (key) {selected=new Date(key+"T12:00");render(state);}
   };
+  if (readOnly) return render;
   $("agenda").onclick=e=>{
     const {edit:id,remove}=e.target.dataset;
     const item=state.appointment.find(a=>a.id===(id||remove));

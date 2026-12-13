@@ -30,7 +30,8 @@
       </nav>
       <div class="recents">
         <div class="legend">
-          最近会话<button
+          <button id="toggleRecent" aria-controls="recent" aria-expanded="true" data-icon="down">最近会话</button>
+          <button
             class="icon"
             id="find"
             data-icon="search"
@@ -77,6 +78,7 @@
         ></button>
         <div id="crumb"></div>
         <div class="grow"></div>
+        <button id="foldAll" class="icon" hidden></button>
         <button
           class="icon"
           id="bell"
@@ -187,7 +189,7 @@
       </section>
       <section id="settings" hidden>
         <div class="wrap">
-          <h2>设置</h2>
+          <div class="heading"><h2>设置</h2><a href="/web/demo.html" target="_blank" rel="noopener">查看交互演示 ↗</a></div>
           <h3>账号</h3>
           <div id="accountPanel" class="serviceList">
             <strong id="accountLabel"></strong>

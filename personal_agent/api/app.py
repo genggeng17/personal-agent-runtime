@@ -462,6 +462,10 @@ def create_app(
 
                     scope = encode(grants())
                     ctx = r.context(g) if body.goal else dict(memories=r.memories(None))
+                    if body.goal and g.get("kind") == "general":
+                        ctx["goal"] = {
+                            k: g[k] for k in ("kind", "topic", "scope", "status")
+                        }
                     ctx["history"] = [
                         dict(user=t["request"]["message"], assistant=t["reply"])
                         for t in reversed(r.history(body.session, body.goal)[:8])

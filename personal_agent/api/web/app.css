@@ -482,7 +482,6 @@ h1 {
   padding: 10px 17px;
   white-space: pre-wrap;
 }
-.reply,
 #output {
   white-space: pre-wrap;
 }
@@ -504,14 +503,33 @@ code {
   padding: 2px 4px;
   border-radius: 5px;
 }
-.copy {
-  font-size: 12px;
-  color: var(--dim);
-  padding: 5px;
-  margin: 6px 0 20px;
-}
-.copy svg {
-  width: 14px;
+#toggleRecent { margin-left:-8px; padding:5px 8px; gap:5px; color:var(--soft); }
+#toggleRecent svg, .answerBar svg, .foldEnd svg { width:15px; height:15px; }
+#toggleRecent[aria-expanded=false] svg, .fold[aria-expanded=false] svg:last-of-type { transform:rotate(-90deg); }
+.turn { display:flow-root; padding-bottom:14px; }
+.turn .me { margin-bottom:16px; }
+.answerBar { display:flex; gap:8px; align-items:center; margin:0 -6px 7px; }
+.answerBar button, .foldEnd { font-size:13px; color:var(--soft); padding:5px 7px; gap:7px; }
+.answerBar .fold { justify-content:flex-start; max-width:calc(100% - 42px); }
+.fold svg:first-child { color:var(--accent); width:18px; height:18px; }
+.assistantName { font-weight:550; color:var(--ink); }
+.preview { overflow:hidden; text-overflow:ellipsis; font-weight:400; }
+.fold[aria-expanded=false] { flex:1; }
+.fold[aria-expanded=false] .assistantName { display:none; }
+.answerBar .copy { margin-left:auto; width:32px; height:32px; flex:none; }
+.foldEnd svg { transform:rotate(180deg); }
+.foldEnd { margin:8px 0 0 -6px; }
+.reply { line-height:1.8; }
+.reply > div:not(.paragraphBreak) { white-space:pre-wrap; }
+.reply .paragraphBreak { height:.72em; }
+.reply ol, .reply ul { margin:5px 0; padding-left:1.6em; }
+.reply li + li { margin-top:5px; }
+.reply li::marker { color:var(--soft); }
+.reply h3 { margin:10px 0 4px; font-weight:600; }
+.reply pre code { background:transparent; padding:0; }
+@media(max-width:520px) {
+  .answerBar button { min-height:36px; }
+  #thread > div { font-size:14px; }
 }
 .wrap {
   max-width: 820px;
@@ -889,3 +907,7 @@ button.switch { flex: none; width: 38px; height: 23px; background: var(--dim);
   .calendarActions button { font-size:13px; padding:8px; }
   .calendarActions button:first-child svg { display:none; }
 }
+.reply .replyTable { overflow:auto; max-width:100%; }
+.replyTable table { width:100%; border-collapse:collapse; font-size:14px; }
+.replyTable td,.replyTable th { padding:8px 12px; text-align:left; border-bottom:1px solid var(--edge); min-width:6em; }
+.replyTable th { background:var(--side); font-weight:600; }

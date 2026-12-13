@@ -1,7 +1,9 @@
 const paths = {
   settings: "M9.5 3l.5-1h4l.8 2.5 2 .9 2.5-.8 2 3.5-1.8 2v3.8l1.8 2-2 3.5-2.5-.8-2 .9L14 22h-4l-.8-2.5-2-.9-2.5.8-2-3.5 1.8-2v-3.8l-1.8-2 2-3.5 2.5.8 2-.9z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0",
   left: "M19 12H5m6-6-6 6 6 6",
-  more: "M5 12h.3m6.55 0h.3m6.55 0h.3",
+  fold: "M6 3l6 6 6-6M6 21l6-6 6 6",
+  unfold: "M6 9l6-6 6 6M6 15l6 6 6-6",
+  spark: "M10 3Q10 12 2 13Q10 14 10 22Q11 14 19 13Q11 12 10 3ZM19 2v6m-3-3h6",
 
   panel: "M4 4h16q1 0 1 1v14q0 1-1 1H4q-1 0-1-1V5q0-1 1-1M9 4v16",
   compose:
@@ -37,6 +39,7 @@ export function draw() {
     .forEach((el) =>
       el.insertAdjacentHTML("afterbegin", icon(el.dataset.icon)),
     );
+  if (!document.getElementById("art")) return;
   let lines = "";
   for (let i = 0; i < 38; i++) {
     const t = i / 37;
