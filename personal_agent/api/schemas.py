@@ -89,6 +89,13 @@ class MemoryEdit(Input):
     enabled: bool | None = None
 
 
+class Listener(Input):
+    enabled: bool
+    version: int
+    grant: int
+    summarize: bool = False
+
+
 class Grant(Input):
     enabled: bool
     version: int

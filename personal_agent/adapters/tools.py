@@ -1,76 +1,13 @@
 import asyncio
-import email
-import imaplib
 import json
 import os
 import secrets
-from email.policy import default
 from typing import Literal
 
 import httpx
 from fastapi import WebSocket, WebSocketDisconnect
 
 from ..node import COMMANDS
-
-
-def mailbox_ready():
-    return all(os.getenv("IMAP_" + k) for k in ("HOST", "USER", "PASSWORD"))
-
-
-def inbox(query="", uid=0):
-    with imaplib.IMAP4_SSL(os.environ["IMAP_HOST"], timeout=10) as client:
-        client.login(os.environ["IMAP_USER"], os.environ["IMAP_PASSWORD"])
-        if client.select("INBOX", readonly=True)[0] != "OK":
-            raise ValueError
-        ids = (
-            [str(uid).encode()]
-            if uid > 0
-            else client.uid("search", None, "ALL")[1][0].split()[-30:][::-1]
-        )
-        matches = []
-        for key in ids:
-            fields = (
-                "BODY.PEEK[]<0.65536>"
-                if uid
-                else "BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)]"
-            )
-            typ, data = client.uid("fetch", key, "(" + fields + ")")
-            if typ != "OK" or not isinstance(data[0], tuple):
-                continue
-            msg = email.message_from_bytes(data[0][1], policy=default)
-            sender = str(msg.get("From", ""))
-            subject = str(msg.get("Subject", ""))
-            if query.casefold() not in (sender + " " + subject).casefold():
-                continue
-            item = dict(
-                uid=int(key),
-                sender=sender,
-                subject=subject,
-                date=str(msg.get("Date", "")),
-            )
-            if uid:
-                body = msg.get_body(preferencelist=("plain", "html"))
-                item["body"] = body.get_content()[:8000] if body else ""
-            matches.append(item)
-        return json.dumps(matches, ensure_ascii=False)[:12000]
-
-
-async def search_emails(query: str = "") -> str:
-    """按发件人或主题筛选收件箱最近30封邮件，返回 UID。"""
-    return await mail_call(query=query)
-
-
-async def read_email(uid: int) -> str:
-    """按正整数 UID 读取收件箱邮件，正文可能截断。"""
-    return await mail_call(uid=uid) if uid > 0 else "无效 UID"
-
-
-async def mail_call(**kwargs):
-    try:
-        async with asyncio.timeout(25):
-            return await asyncio.to_thread(inbox, **kwargs)
-    except Exception:
-        return "邮箱读取失败，请检查 IMAP 设置"
 
 
 async def web_search(query: str) -> str:

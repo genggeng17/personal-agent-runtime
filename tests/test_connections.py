@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from personal_agent.adapters import tools
+from personal_agent.adapters import imap
 from personal_agent.api.app import create_app
 from personal_agent.node import files
 
@@ -84,11 +84,11 @@ def test_mail(monkeypatch):
             assert "BODY.PEEK" in args[1]
             return ("OK", [(b"45", b"Subject: Research\r\n\r\nhello")])
 
-    monkeypatch.setattr(tools.imaplib, "IMAP4_SSL", Mail)
+    monkeypatch.setattr(imap.imaplib, "IMAP4_SSL", Mail)
     for k in ("HOST", "USER", "PASSWORD"):
         monkeypatch.setenv("IMAP_" + k, "demo")
-    assert "Research" in asyncio.run(tools.search_emails("search"))
-    assert "hello" in asyncio.run(tools.read_email(45))
+    assert "Research" in asyncio.run(imap.Mailbox.configured().search_emails("search"))
+    assert "hello" in asyncio.run(imap.Mailbox.configured().read_email(45))
 
 
 def test_missing_access(monkeypatch):

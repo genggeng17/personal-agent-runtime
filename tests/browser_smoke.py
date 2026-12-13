@@ -17,17 +17,28 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
         AGENT_DB=str(Path(tmp) / "demo.sqlite"),
         AGENT_TOKEN="test-owner-only",
         AGENT_MODEL="",
+        IMAP_HOST="mock.invalid",
+        IMAP_USER="test@example.org",
+        IMAP_PASSWORD="test-fixture",
     )
     proc = subprocess.Popen(
         [
             ".venv/bin/python",
-            "-m",
-            "uvicorn",
-            "personal_agent.api.app:app",
-            "--port",
+            "-c",
+            """
+import sys,uvicorn
+from personal_agent.adapters.imap import Mailbox
+from personal_agent.adapters.connector import Page, Message
+from personal_agent.runtime import messages
+messages.POLL=1
+async def fake(self,cursor):
+    if cursor is None: return Page("0")
+    if cursor=="0": return Page("20",tuple(Message(str(i),"demo@example.org",f"Mock subject {i}") for i in range(20)))
+    return Page(cursor)
+Mailbox.sync=fake
+uvicorn.run("personal_agent.api.app:app",host="127.0.0.1",port=int(sys.argv[1]),log_level="warning",timeout_graceful_shutdown=2)
+""",
             str(port),
-            "--log-level",
-            "warning",
         ],
         env=env,
     )
@@ -54,6 +65,19 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
             expect(page.locator("#agenda")).to_contain_text("本周讨论")
             page.click("#return")
             page.click('.foot [data-page="settings"]')
+            page.click('button[data-do="grant"][data-id="mail"]')
+            page.click("#save")
+            page.click('[data-do="listen"]')
+            page.click("#save")
+            expect(page.locator('[data-do="listen"]')).to_have_text("停止监听")
+            page.click("#bell")
+            expect(page.locator("#letters")).to_contain_text("20 条新消息")
+            page.click("#letters summary")
+            expect(page.locator(".digest")).to_contain_text("Mock subject 19")
+            page.click('.foot [data-page="settings"]')
+            page.click('[data-do="listen"]')
+            page.click("#save")
+            expect(page.locator('[data-do="listen"]')).to_have_text("开启新消息监听")
             page.click("#inviteButton")
             code = page.input_value("#inviteCode")
             page.click("#back")

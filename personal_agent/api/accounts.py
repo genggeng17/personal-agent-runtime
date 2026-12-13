@@ -92,6 +92,7 @@ def portal(factory, path=None, token=None, background=True, model=None):
                     background=background,
                     managed=True,
                     owner=uid == OWNER,
+                    account=uid,
                 )
                 await stack.enter_async_context(space.router.lifespan_context(space))
                 app.state.spaces[uid] = space

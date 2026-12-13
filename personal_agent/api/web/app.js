@@ -137,7 +137,10 @@ function renderNav() {
   $("crumb").textContent = title || "Personal Assistant";
   $("crumb").classList.toggle("fallback", !title);
   const count = data?.question.filter((q) => q.status === "open").length || 0;
-  $("bell").classList.toggle("unread", count > 0);
+  const latest = data?.notice.find(n => n.count)?.id;
+  const seenKey = "digestSeen:" + account.id;
+  if (page === "inbox" && latest) localStorage.setItem(seenKey, latest);
+  $("bell").classList.toggle("unread", count > 0 || !!(latest && localStorage.getItem(seenKey) !== latest));
   $("return").hidden = page === "chat";
   document.querySelector('nav [data-page="calendar"]').classList.toggle("active", page==="calendar");
   const goals = document.querySelector('nav [data-page="goals"]');
@@ -470,7 +473,7 @@ const services = {
   web: ["search", "使用 Exa 搜索网页，查询词会发送给搜索服务。"],
   github: ["tasks", "搜索公开仓库，不使用个人账号。"],
   personal_github: ["shield", "列出账号可见的最近 30 个仓库，包括私有仓库的名称和链接。", "在服务器配置只读 AGENT_GITHUB_TOKEN，重启服务后返回此处授权。"],
-  mail: ["inbox", "检索最近 30 封邮件，按编号读取正文。", "在服务器配置 IMAP_HOST、IMAP_USER 和 IMAP_PASSWORD，重启服务后授权。"],
+  mail: ["inbox", "按需读取邮件。授权后可单独开启新消息监听和批量汇总。", "在服务器配置 IMAP_HOST、IMAP_USER 和 IMAP_PASSWORD，重启服务后授权。"],
   files: ["panel", "在指定目录内列出、搜索和读取文本文件。", "在个人电脑上配置 NODE_TOKEN，选择专用共享目录并启动节点。"],
   zotero: ["book", "搜索文献并读取条目信息。", "将本机 MCP 配置的 service 设为 zotero，开放 zotero_search_items 或 zotero_get_item_metadata，启动节点后授权。"],
   obsidian: ["compose", "搜索笔记并读取内容。", "将本机 MCP 配置的 service 设为 obsidian，开放 search_notes 或 read_note，启动节点后授权。"],
@@ -482,9 +485,17 @@ function connectionRow(item) {
   const button = item.builtin
     ? `<button type="button" class="switch" role="switch" aria-label="${esc(item.label)}" aria-checked="${item.enabled}" data-do="toggleService" data-id="${item.id}"></button>`
     : `<button type="button" class="serviceAction" data-do="grant" data-id="${item.id}">${item.enabled ? "撤销授权" : item.ready ? "授权" : "如何连接"}</button>`;
+  const watch = data.listeners?.[item.id];
+  const listener = watch && item.ready && item.enabled
+    ? `<div class="listener">
+        <button data-do="listen" data-id="${item.id}">${watch.enabled ? "停止监听" : "开启新消息监听"}</button>
+        <small>${esc(watch.error || (watch.enabled
+          ? (watch.summarize ? "模型摘要" : "仅汇总") + " · 待处理 " + watch.pending + " 条 · 上次同步 " + date(watch.last)
+          : "后台监听已关闭"))}</small>
+      </div>` : "";
   return `<div class="serviceIcon">${icon(glyph)}</div><div class="serviceText">
     <strong>${esc(item.label)}</strong>${item.builtin ? "" : `<small>${status}</small>`}
-    <p class="sub">${text}</p></div>${button}`;
+    <p class="sub">${text}</p>${listener}</div>${button}`;
 }
 function renderConnections() {
   const items = data.connections;
@@ -582,6 +593,7 @@ function render() {
   );
   renderConnections();
   renderCalendar(data);
+  const expanded = new Set([...$("letters").querySelectorAll("details[open][data-digest]")].map(el => el.dataset.digest));
   $("letters").innerHTML =
     list(
       data.question.filter((q) => q.status === "open"),
@@ -595,7 +607,8 @@ function render() {
         btn("/questions/" + q.id + "/answer", "回答") +
         "</div>",
     ) +
-      list(data.notice, (n) => head("bell", n.text, date(n.at))) +
+      list(data.notice, (n) => head("bell", n.text, date(n.at)) +
+        (n.detail ? `<details data-digest="${esc(n.id)}" ${expanded.has(n.id)?"open":""}><summary>查看汇总</summary><p class="digest">` + esc(n.detail) + '</p></details>' : "")) +
       data.report.map(report).join("") ||
     empty("inbox", "收件箱是空的", "待答问题、周报与计划提醒会显示在这里。");
 }
@@ -744,6 +757,18 @@ async function action(target) {
     await navigator.clipboard.writeText(rows[copy].reply);
     return toast("已复制");
   }
+  if (op === "listen") {
+    const item = data.connections.find(x => x.id === target.dataset.id);
+    const watch = data.listeners[item.id];
+    return modal(watch.enabled ? "停止后台监听" : "开启后台监听",
+      watch.enabled ? "<p>停止同步并清空未处理的消息。已交付的汇总保留。重新开启只收之后的新消息。</p>"
+        : `<p>服务器每 30 秒检查一次收件箱，只读取新邮件的发件人和主题。退出登录后仍会运行。</p>
+           <p>首条入队后等待 ${watch.window} 秒，满 ${watch.limit} 条提前汇总到站内收件箱。</p>
+           ${data.mode === "model" ? '<label class="remindLine"><input type="checkbox" name="summarize">将发件人和主题发给模型生成摘要（会产生费用）</label>' : ""}`,
+      x => api("/connections/" + item.id + "/listener", {
+        enabled: !watch.enabled, version: watch.version, grant: item.version, summarize: !!x.summarize,
+      }, "PATCH"), watch.enabled ? "停止并清空" : "确认开启");
+  }
   if (op === "toggleService" || op === "grant") {
     const item = data.connections.find(x => x.id === target.dataset.id);
     const save = () => api("/connections/" + item.id, {
@@ -759,6 +784,9 @@ async function action(target) {
       }
       return;
     }
+    if (item.id === "mail" && !account.admin && !item.ready) {
+      return modal("连接 IMAP 邮箱", "<p>请由部署者为此账号单独配置 IMAP 凭据。请勿将授权码发到对话中。</p><p>账号 ID · " + esc(account.id) + "</p>");
+    }
     if (!account.admin && !item.ready) {
       return modal(item.label, "<p>当前账号没有独立的连接配置。管理员的私人账号和设备仅限本人使用。</p>");
     }
@@ -768,7 +796,7 @@ async function action(target) {
     const label = item.enabled ? "撤销授权" : "授权";
     const tools = item.tools.length ? "<p>允许调用 " + esc(item.tools.join("、")) + "</p>" : "";
     return modal(label + " · " + item.label, item.enabled
-      ? "<p>停止后续调用。已保存的会话不会被删除。</p>"
+      ? "<p>停止后续调用及后台监听，清空待处理消息。已保存的会话和汇总保留。</p>"
       : "<p>" + services[item.id][1] + " 结果会发送给模型，授权保留至撤销。</p>" + tools,
       save, "确认" + label);
   }

@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 from ..adapters.access import Access
 from ..adapters.papers import Papers
-from ..adapters.tools import Devices, mailbox_ready
+from ..adapters.tools import Devices
 from ..agents.model import Remote, Stub
 from ..runtime.engine import Runtime
 from ..runtime.service import Service
@@ -145,6 +145,7 @@ def create_app(
     token=None,
     managed=False,
     owner=True,
+    account=None,
 ):
     locks = WeakValueDictionary()
     capacity = asyncio.Semaphore(4)
@@ -162,7 +163,7 @@ def create_app(
         app.state.runtime = r
         r.default_source = "arxiv" if isinstance(agent, Remote) else "demo"
         adapter = papers or Papers()
-        app.state.access = Access(r, devices, adapter, owner=owner)
+        app.state.access = Access(r, devices, adapter, owner=owner, account=account)
         devices.changed = r.device_changed
         r.tick()
         runner = (
@@ -171,9 +172,20 @@ def create_app(
             else None
         )
         app.state.runner = runner
+        queue = app.state.access.messages
+        listener = (
+            asyncio.create_task(queue.run(agent))
+            if background
+            and any(c.events for c in app.state.access.connectors.values())
+            else None
+        )
         try:
             yield
         finally:
+            if listener:
+                listener.cancel()
+                with suppress(asyncio.CancelledError):
+                    await listener
             if runner:
                 runner.cancel()
                 with suppress(asyncio.CancelledError):
@@ -251,7 +263,12 @@ def create_app(
             **r.snapshot(),
             connections=list(app.state.access.catalog().values()),
             device=bool(devices.ws),
-            mailbox=owner and mailbox_ready(),
+            mailbox=bool(app.state.access.mailbox),
+            listeners={
+                k: app.state.access.messages.status(k)
+                for k, c in app.state.access.connectors.items()
+                if c.events
+            },
             model=getattr(agent, "label", None),
             mode="stub" if isinstance(agent, Stub) else "model",
             running=bool(app.state.runner and not app.state.runner.done()),
@@ -330,6 +347,10 @@ def create_app(
         if action not in ("pause", "resume", "cancel", "review"):
             raise HTTPException(404)
         return r.command(k, action, id=id)
+
+    @app.patch("/connections/{id}/listener")
+    async def listen(id: str, body: s.Listener, k: str = key):
+        return await app.state.access.messages.configure(id, **body.model_dump())
 
     @app.patch("/connections/{id}")
     async def connection(id: str, body: s.Grant, k: str = key):

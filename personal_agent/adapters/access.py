@@ -6,13 +6,13 @@ import os
 from functools import wraps
 
 from ..catalog import MCP_SERVICES
+from ..runtime.messages import MessageQueue
 from ..runtime.store import atomic, require
+from .connector import Connector
+from .imap import Mailbox
 from .tools import (
     github_search,
-    mailbox_ready,
     personal_repos,
-    read_email,
-    search_emails,
     web_search,
 )
 
@@ -22,11 +22,26 @@ def fingerprint(*values):
 
 
 class Access:
-    def __init__(self, runtime, devices, papers, owner=True):
+    def __init__(self, runtime, devices, papers, owner=True, account=None):
+        self.mailbox = Mailbox.configured(owner, account)
+        mail = self.mailbox
+        self.connectors = {
+            "mail": Connector(
+                (mail.search_emails, mail.read_email) if mail else (), mail
+            ),
+            "web": Connector((web_search,)),
+            "arxiv": Connector((papers.arxiv_search,))
+            if hasattr(papers, "arxiv_search")
+            else Connector(()),
+            "github": Connector((github_search,)),
+            "personal_github": Connector((personal_repos,)),
+            "files": Connector((devices.local_files,)),
+        }
         self.owner = owner
         self.runtime = runtime
         self.devices = devices
         self.papers = papers
+        self.messages = MessageQueue(self)
 
     @property
     def db(self):
@@ -74,10 +89,8 @@ class Access:
             "mail",
             "IMAP 邮箱",
             "mail",
-            self.owner and mailbox_ready(),
-            fingerprint(os.getenv("IMAP_HOST"), os.getenv("IMAP_USER"))
-            if self.owner
-            else "",
+            bool(self.mailbox),
+            fingerprint(self.mailbox.host, self.mailbox.user) if self.mailbox else "",
         )
         add("files", "共享目录", "device", bool(d.ws and d.root), d.root)
         for key, (label, names) in MCP_SERVICES.items():
@@ -103,6 +116,8 @@ class Access:
         if key == "arxiv":
             self.runtime.apply("grant" if enabled else "revoke", id=key)
             return self.catalog()[key]
+        if key in self.connectors and self.connectors[key].events:
+            self.messages.disable(key)
         item.update(enabled=enabled, version=version + 1)
         return self.runtime.put("access", item, "AccessChanged")
 
@@ -129,19 +144,13 @@ class Access:
 
             return checked
 
-        if mode == "web":
-            providers = {
-                "web": web_search,
-                "arxiv": self.papers.arxiv_search,
-                "github": github_search,
-            }
-            return [guard(fn) for key, fn in providers.items() if key in grants]
-        if mode == "personal_github" and mode in grants:
-            return [guard(personal_repos)]
-        if mode == "mail" and "mail" in grants:
-            return [guard(search_emails), guard(read_email)]
-        if mode == "device" and "files" in grants:
-            return [guard(self.devices.local_files)]
+        if mode not in MCP_SERVICES:
+            return [
+                guard(fn)
+                for key in self.connectors
+                if key in grants
+                for fn in self.connectors[key].tools
+            ]
         if mode in MCP_SERVICES and mode in grants:
             allowed = {name: self.devices.tools[name] for name in grants[mode]["tools"]}
 

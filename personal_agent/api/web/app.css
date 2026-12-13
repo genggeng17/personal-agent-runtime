@@ -927,3 +927,7 @@ button.switch { flex: none; width: 38px; height: 23px; background: var(--dim);
   .calBar h3 { font-size:16px; }
   #accountPanel strong { flex-basis:100%; }
 }
+.listener { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-top:8px; }
+.listener button { color:var(--accent); padding:4px 0; font-size:13px; }
+.listener small { margin:0; }
+.digest { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.8; }
