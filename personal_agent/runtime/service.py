@@ -1,6 +1,7 @@
 import asyncio
 import logging
 
+from .engine import read_budget
 from .store import Conflict
 
 log = logging.getLogger(__name__)
@@ -23,9 +24,11 @@ class Service:
                         continue
                     req = r.tool(t, src)
                     try:
-                        papers, complete = await self.papers.read(
-                            req, lambda src=src: r.valid(t) and r.allowed(src)
-                        )
+                        timeout = read_budget(t, r.now()) if src == "arxiv" else None
+                        async with asyncio.timeout(timeout):
+                            papers, complete = await self.papers.read(
+                                req, lambda src=src: r.valid(t) and r.allowed(src)
+                            )
                         r.fault("read:" + src)
                         selected = []
                         for offset in range(0, len(papers), 40):
@@ -50,7 +53,11 @@ class Service:
 
     async def deliberate(self, b, ctx):
         try:
-            async with asyncio.timeout(45):
+            # At cutoff the runtime can dispatch missing coverage even without
+            # a model plan. Do not consume the whole tail window waiting for it.
+            remaining = ctx.get("seconds_until_due", 3600)
+            urgent = remaining <= 60 and ctx.get("required_sources")
+            async with asyncio.timeout(min(5, remaining / 4) if urgent else 45):
                 plan = await self.model.review(ctx)
         except Exception as exc:
             log.warning("review: %s", type(exc).__name__)

@@ -5,6 +5,29 @@ from .control import OPEN, WEEK, Control
 from .store import atomic, require, uid
 
 
+def retry_delay(task, remaining):
+    """Preserve normal exponential backoff away from the final window."""
+    normal = 5 * 2 ** task["tries"]
+    if "arxiv" not in task["sources"] or remaining > 120:
+        return normal
+    # Reserve time for a useful last attempt, not just another queue entry.
+    return min(normal, max(1, min(2 ** task["tries"], remaining // 8)))
+
+
+def read_budget(task, now):
+    """Limit short arXiv tail reads, including connector queue time."""
+    remaining = task["period"] - now
+    if task["end"] != task["period"] - 60 or task["end"] - task["start"]["arxiv"] > 300:
+        return None  # large windows may require several pages
+    attempts = max(1, 4 - task["tries"])
+    # Leave two seconds for checkpoint/sealing and three per further retry.
+    available = remaining - 2 - 3 * (attempts - 1)
+    if available < attempts * 5:
+        # With a very short deadline a single useful read beats tiny slices.
+        return max(0.1, remaining - 2)
+    return available / attempts
+
+
 class Runtime(Control):
     def stages(self, g):
         return [
@@ -484,10 +507,15 @@ class Runtime(Control):
         t = self.get("task", t["id"])
         g = self.get("goal", t["goal"])
         if error:
+            now = self.now()
+            delay = retry_delay(t, t["period"] - now)
+            can_retry = (
+                t["tries"] < 3 and g["remaining"] and now + delay < t["period"] - 1
+            )
             t.update(
                 error=error,
-                status="retry" if t["tries"] < 3 and g["remaining"] else "failed",
-                ready=self.now() + 5 * 2 ** t["tries"],
+                status="retry" if can_retry else "failed",
+                ready=now + delay if can_retry else now,
             )
         else:
             require(set(t["sources"]) == set(t["done"]))
