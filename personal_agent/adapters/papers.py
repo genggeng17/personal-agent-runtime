@@ -43,22 +43,31 @@ class Papers:
         self.lock = asyncio.Lock()
         self.last = 0
 
-    async def arxiv_search(self, query: str, days: int = 90) -> str:
-        """检索最近 1 至 3650 天的 arXiv 论文。使用英文关键词，返回最新的 8 篇。"""
+    async def arxiv_search(
+        self, query: str, days: int = 90, title: bool = False
+    ) -> str:
+        """检索最近 1 至 3650 天的 arXiv 论文。默认仅查90天。查已知历史论文用 title=True，每篇单独传英文标题，按标题查全部年份。"""
         now = int(time.time())
         try:
             rows, _ = await self.read(
                 dict(
                     source="arxiv",
                     topic=query[:240],
-                    start=now - min(max(days, 1), 3650) * 86400,
+                    title_only=title,
+                    start=0 if title else now - min(max(days, 1), 3650) * 86400,
                     end=now,
                 ),
                 recent=True,
             )
             return (
                 "\n".join(
-                    p["title"] + " " + p["ref"] + " " + p["abstract"][:650]
+                    p["title"]
+                    + " "
+                    + datetime.fromtimestamp(p["published"], UTC).date().isoformat()
+                    + " "
+                    + p["ref"]
+                    + " "
+                    + p["abstract"][:650]
                     for p in rows
                 )
                 or "没有匹配的论文"
@@ -83,6 +92,8 @@ class Papers:
 
         topic = request["topic"].replace('"', " ").replace("\\", " ")
         query = f'all:"{topic}" AND submittedDate:[{date(request["start"])} TO {date(request["end"])}]'
+        if request.get("title_only"):
+            query = f'ti:"{topic}"'
         # Bound page count and retry a truncated window without advancing its cursor.
         papers = {}
         async with httpx.AsyncClient(timeout=18) as client:

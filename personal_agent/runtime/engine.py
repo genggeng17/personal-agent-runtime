@@ -27,6 +27,17 @@ class Runtime(Control):
             ],
         }
 
+    def required_sources(self, g):
+        # Scope revisions and permission changes invalidate old evidence.
+        # A complete empty read counts. At cutoff also cover the final interval.
+        checked = {
+            stage["source"]
+            for stage in self.stages(g)
+            if stage["complete"]
+            and (self.now() < g["due"] - 60 or stage["end"] >= g["due"] - 60)
+        }
+        return [s for s in g["sources"] if self.allowed(s) and s not in checked]
+
     def context(self, g):
         gid = g["id"]
         last = self.rows("report", gid, limit=1)
@@ -38,6 +49,8 @@ class Runtime(Control):
 
         return dict(
             goal=g,
+            seconds_until_due=max(0, g["due"] - self.now()),
+            required_sources=self.required_sources(g),
             now=self.now(),
             sources=[s for s in g["sources"] if self.allowed(s)],
             tasks=[
@@ -272,10 +285,21 @@ class Runtime(Control):
             or now >= g["due"]
         ):
             return False
-        if plan and self.facts(g) != b["facts"]:
+        if self.facts(g) != b["facts"]:
             live.update(status="queued", due=now, tries=0)
             self.put("batch", live, "FactsChanged")
             return False
+        required = self.required_sources(g)
+        # Never depend on a planner response for a mandatory first/final read.
+        fallback = bool(required) and (not plan or not plan["search"])
+        if fallback:
+            plan = dict(
+                search=True,
+                delay=plan["delay"] if plan else 300,
+                reason="运行时补查未覆盖来源：" + ", ".join(required),
+                planner_search=False if plan else None,
+                planner_reason=plan.get("reason") if plan else None,
+            )
         if not plan or self.reasons(b) != b["reasons"]:
             live.update(status="queued", due=now + 2 ** b["tries"])
             self.put("batch", live, "ReviewDeferred")
@@ -293,7 +317,9 @@ class Runtime(Control):
         if plan["search"] and not any(
             t["kind"] == "search" and t["status"] in OPEN for t in tasks
         ):
-            sources = [s for s in g["sources"] if self.allowed(s)]
+            sources = (
+                required if fallback else [s for s in g["sources"] if self.allowed(s)]
+            )
             if sources and g["remaining"]:
                 self.delegate(g, b, "search", sources)
         if g["question"] and not any(
